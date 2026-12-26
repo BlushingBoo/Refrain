@@ -38,6 +38,14 @@ def test_old_romanian_and_trim():
     assert apply_spec("  şi ţine  ", spec) == "și ține"
 
 
+def test_repeat_brackets():
+    spec = EditSpec(repeat_brackets=True)
+    assert apply_spec("/:Domnul  :/", spec) == "/: Domnul :/"
+    assert apply_spec("/ : Cântați : /", spec) == "/: Cântați :/"
+    assert apply_spec("/:  Mare :/", spec) == "/: Mare :/"
+    assert apply_spec("Amin", spec) == "Amin"
+
+
 def test_pro_edit_preview_and_save(tmp_path: Path):
     root = tmp_path / "ProPresenter"
     write_sample_library(root)

@@ -29,6 +29,7 @@ class EditSpec:
     trim_lines: bool = False
     modern_romanian: bool = False
     collapse_spaces: bool = False
+    repeat_brackets: bool = False
     whole_word: bool = False
 
 
@@ -63,6 +64,19 @@ def apply_spec(text: str, spec: EditSpec) -> str:
         updated = "\n".join(re.sub(r"[^\S\n]{2,}", " ", line) for line in updated.split("\n"))
     if spec.trim_lines:
         updated = "\n".join(line.strip(" \t\u00a0\u200b\uFEFF") for line in updated.split("\n"))
+    if spec.repeat_brackets:
+        updated = "\n".join(fix_repeat_brackets(line) for line in updated.split("\n"))
+    return updated
+
+
+def fix_repeat_brackets(line: str) -> str:
+    """Normalize /: and :/ repeat marks on one lyric line."""
+    updated = re.sub(r"/\s*:", "/:", line)
+    updated = re.sub(r":\s*/", ":/", updated)
+    updated = re.sub(r"/:[^\S\n]+", "/: ", updated)
+    updated = re.sub(r"/:(?=\S)", "/: ", updated)
+    updated = re.sub(r"[^\S\n]+:/", " :/", updated)
+    updated = re.sub(r"(?<=\S)(?<!/):/", " :/", updated)
     return updated
 
 
@@ -89,7 +103,13 @@ def _replace(text: str, spec: EditSpec) -> str:
 
 
 def spec_error(spec: EditSpec) -> str:
-    if not spec.find and not spec.trim_lines and not spec.modern_romanian and not spec.collapse_spaces:
+    if (
+        not spec.find
+        and not spec.trim_lines
+        and not spec.modern_romanian
+        and not spec.collapse_spaces
+        and not spec.repeat_brackets
+    ):
         return "Choose a correction, or enter text to find."
     if spec.find:
         try:

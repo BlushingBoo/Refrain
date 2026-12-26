@@ -11,7 +11,7 @@ It targets ProPresenter 21.4, which still stores each song as its own file. It a
 - Indexes `.pro` protobuf songs and older XML song files.
 - Searches titles and lyrics even when diacritics are missing or symbols are mixed into the words.
 - Highlights the matching text in the result list and in the song.
-- Previews mass corrections before writing them. Corrections can trim each line, modernize Romanian `ş`/`ţ` to `ș`/`ț`, or use ordinary find-and-replace and regular expressions.
+- Previews mass corrections before writing them. Corrections can trim each line, modernize Romanian `ş`/`ţ` to `ș`/`ț`, tidy `/:` and `:/` repetition marks, or use ordinary find-and-replace and regular expressions.
 - Adds a found song to a playlist by double-click, by the Add button, or by dragging the song file onto ProPresenter.
 
 ## Run from source

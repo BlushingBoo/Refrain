@@ -94,6 +94,8 @@ class MassEditDialog(QDialog):
         presets.addWidget(self.romanian)
         presets.addWidget(self.collapse)
         layout.addLayout(presets)
+        self.brackets = QCheckBox("Fix repetition marks /: and :/ (spaces inside, after /:, or before :/)")
+        layout.addWidget(self.brackets)
 
         form = QFormLayout()
         self.find = QLineEdit()
@@ -126,7 +128,7 @@ class MassEditDialog(QDialog):
         header.setSectionResizeMode(3, QHeaderView.Stretch)
         layout.addWidget(self.table)
 
-        for widget in (self.trim, self.romanian, self.collapse, self.regex, self.case, self.word):
+        for widget in (self.trim, self.romanian, self.collapse, self.brackets, self.regex, self.case, self.word):
             widget.toggled.connect(self.invalidate_preview)
         self.find.textChanged.connect(self.invalidate_preview)
         self.replace.textChanged.connect(self.invalidate_preview)
@@ -162,6 +164,7 @@ class MassEditDialog(QDialog):
             trim_lines=self.trim.isChecked(),
             modern_romanian=self.romanian.isChecked(),
             collapse_spaces=self.collapse.isChecked(),
+            repeat_brackets=self.brackets.isChecked(),
             whole_word=self.word.isChecked(),
         )
 
