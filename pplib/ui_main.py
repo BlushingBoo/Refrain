@@ -1,0 +1,528 @@
+"""Main window for the ProPresenter library tool."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QMimeData, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDrag, QKeySequence
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QStatusBar,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pplib.api import ProPresenterApi
+from pplib.edits import EditSpec
+from pplib.library import IndexedSong, LibraryIndex
+from pplib.paths import app_data_dir, default_libraries_dir, default_playlists_dir
+from pplib.playlist import PlaylistFile, append_song, list_playlists
+from pplib.search import find_spans, highlight_html
+
+STYLE = """
+QMainWindow, QDialog, QWidget { background: #1c1f24; color: #e8eaed; font-size: 14px; }
+QLineEdit, QTextBrowser, QListWidget, QTableWidget, QComboBox {
+    background: #12151a; color: #e8eaed; border: 1px solid #3a414c; border-radius: 6px; padding: 6px;
+}
+QPushButton { background: #2d6cdf; color: white; border: 0; border-radius: 6px; padding: 8px 12px; }
+QPushButton:disabled { background: #3a414c; color: #9aa3ad; }
+QPushButton#secondary { background: #343b46; }
+QLabel#muted { color: #9aa3ad; }
+QHeaderView::section { background: #262b33; color: #e8eaed; padding: 6px; border: 0; }
+QStatusBar { background: #15181d; color: #c5ccd4; }
+.hit, span.hit { background: #f0c14b; color: #1c1f24; }
+"""
+
+
+class SongList(QListWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setDragEnabled(True)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setSpacing(4)
+
+    def startDrag(self, _actions) -> None:
+        item = self.currentItem()
+        if item is None:
+            return
+        path = item.data(Qt.UserRole)
+        if not path:
+            return
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path)])
+        mime.setText(path)
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.CopyAction)
+
+
+class MassEditDialog(QDialog):
+    def __init__(self, parent: "MainWindow") -> None:
+        super().__init__(parent)
+        self.main = parent
+        self.preview = None
+        self.setWindowTitle("Mass corrections")
+        self.resize(980, 680)
+        layout = QVBoxLayout(self)
+
+        presets = QHBoxLayout()
+        self.trim = QCheckBox("Trim spaces at the start and end of each line")
+        self.romanian = QCheckBox("Replace old Romanian diacritics with ș ț Ș Ț")
+        self.collapse = QCheckBox("Collapse repeated spaces")
+        presets.addWidget(self.trim)
+        presets.addWidget(self.romanian)
+        presets.addWidget(self.collapse)
+        layout.addLayout(presets)
+
+        form = QFormLayout()
+        self.find = QLineEdit()
+        self.replace = QLineEdit()
+        self.regex = QCheckBox("Regular expression")
+        self.case = QCheckBox("Match case")
+        self.word = QCheckBox("Whole word")
+        self.scope = QComboBox()
+        self.scope.addItems(["Entire library", "Current search results", "Selected song"])
+        form.addRow("Find", self.find)
+        form.addRow("Replace with", self.replace)
+        form.addRow("", self.regex)
+        form.addRow("", self.case)
+        form.addRow("", self.word)
+        form.addRow("Apply to", self.scope)
+        layout.addLayout(form)
+
+        self.summary = QLabel("Preview the changes before anything is written.")
+        self.summary.setObjectName("muted")
+        layout.addWidget(self.summary)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Song", "Group", "Before", "After"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setWordWrap(True)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        layout.addWidget(self.table)
+
+        for widget in (self.trim, self.romanian, self.collapse, self.regex, self.case, self.word):
+            widget.toggled.connect(self.invalidate_preview)
+        self.find.textChanged.connect(self.invalidate_preview)
+        self.replace.textChanged.connect(self.invalidate_preview)
+        self.scope.currentIndexChanged.connect(self.invalidate_preview)
+
+        buttons = QHBoxLayout()
+        preview_button = QPushButton("Preview")
+        preview_button.clicked.connect(self.run_preview)
+        self.apply_button = QPushButton("Apply changes")
+        self.apply_button.setEnabled(False)
+        self.apply_button.clicked.connect(self.apply_changes)
+        close_button = QPushButton("Close")
+        close_button.setObjectName("secondary")
+        close_button.clicked.connect(self.reject)
+        buttons.addWidget(preview_button)
+        buttons.addWidget(self.apply_button)
+        buttons.addStretch()
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+
+    def invalidate_preview(self) -> None:
+        self.preview = None
+        self.apply_button.setEnabled(False)
+        self.table.setRowCount(0)
+        self.summary.setText("Preview the changes before anything is written.")
+
+    def spec(self) -> EditSpec:
+        return EditSpec(
+            find=self.find.text(),
+            replace=self.replace.text(),
+            regex=self.regex.isChecked(),
+            case_sensitive=self.case.isChecked(),
+            trim_lines=self.trim.isChecked(),
+            modern_romanian=self.romanian.isChecked(),
+            collapse_spaces=self.collapse.isChecked(),
+            whole_word=self.word.isChecked(),
+        )
+
+    def scoped_songs(self) -> list[IndexedSong]:
+        choice = self.scope.currentText()
+        if choice == "Current search results":
+            return list(self.main.visible_songs)
+        if choice == "Selected song":
+            song = self.main.selected_song()
+            return [song] if song else []
+        return list(self.main.index.songs)
+
+    def run_preview(self) -> None:
+        preview = self.main.index.preview(self.spec(), self.scoped_songs())
+        self.preview = preview
+        self.table.setRowCount(0)
+        if preview.error:
+            self.summary.setText(preview.error)
+            self.apply_button.setEnabled(False)
+            return
+        self.table.setRowCount(len(preview.changes))
+        for row, change in enumerate(preview.changes):
+            values = [change.song_title, change.group or "—", change.before, change.after]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setFlags(item.flags() ^ Qt.ItemIsEditable)
+                self.table.setItem(row, column, item)
+            self.table.resizeRowToContents(row)
+        self.summary.setText(
+            f"{len(preview.changes)} text boxes in {preview.songs_touched} songs would change. Nothing has been written yet."
+        )
+        self.apply_button.setEnabled(bool(preview.changes))
+
+    def apply_changes(self) -> None:
+        if self.preview is None or not self.preview.changes:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Apply corrections",
+            f"Write {len(self.preview.changes)} text changes to {self.preview.songs_touched} song files?\n\n"
+            "A backup of each changed file is saved first. Close ProPresenter before applying, "
+            "then reopen the library so it reloads the songs.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = app_data_dir() / "backups" / stamp
+        failures = self.main.index.apply_preview(self.preview, backup)
+        self.main.reload_library()
+        if failures:
+            QMessageBox.warning(self, "Some files were not saved", "\n".join(failures))
+        else:
+            QMessageBox.information(self, "Corrections saved", f"Backups are in:\n{backup}")
+        self.preview = None
+        self.apply_button.setEnabled(False)
+        self.run_preview()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, library: Path | None = None, playlists: Path | None = None) -> None:
+        super().__init__()
+        self.setWindowTitle("ProPresenter Library")
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            self.resize(min(1280, available.width() - 40), min(800, available.height() - 40))
+            self.move(available.x() + 20, available.y() + 20)
+        else:
+            self.resize(1100, 720)
+        self.library_root = library or default_libraries_dir()
+        self.playlist_root = playlists or default_playlists_dir()
+        self.index = LibraryIndex(self.library_root)
+        self.visible_songs: list[IndexedSong] = []
+        self.playlists: list[PlaylistFile] = []
+        self.api = ProPresenterApi()
+        self._build()
+        self.reload_library()
+
+    def _build(self) -> None:
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+
+        top = QHBoxLayout()
+        self.library_label = QLabel()
+        self.library_label.setObjectName("muted")
+        open_button = QPushButton("Open library")
+        open_button.setObjectName("secondary")
+        open_button.clicked.connect(self.choose_library)
+        rescan = QPushButton("Rescan")
+        rescan.setObjectName("secondary")
+        rescan.clicked.connect(self.reload_library)
+        mass = QPushButton("Mass corrections")
+        mass.clicked.connect(self.open_mass_edit)
+        top.addWidget(self.library_label, 1)
+        top.addWidget(open_button)
+        top.addWidget(rescan)
+        top.addWidget(mass)
+        layout.addLayout(top)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search titles and lyrics. Diacritics and symbols are ignored.")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._schedule_search)
+        layout.addWidget(self.search)
+
+        splitter = QSplitter()
+        self.results = SongList()
+        self.results.setUniformItemSizes(True)
+        self.results.currentItemChanged.connect(self.show_selected)
+        self.results.itemDoubleClicked.connect(lambda _item: self.add_selected_to_playlist())
+        splitter.addWidget(self.results)
+
+        self.viewer = QTextBrowser()
+        self.viewer.setOpenExternalLinks(False)
+        splitter.addWidget(self.viewer)
+
+        side = QWidget()
+        side_layout = QVBoxLayout(side)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.addWidget(QLabel("Playlist"))
+        self.playlist_box = QComboBox()
+        self.playlist_box.currentIndexChanged.connect(self.show_playlist)
+        side_layout.addWidget(self.playlist_box)
+        self.connection = QLabel()
+        self.connection.setObjectName("muted")
+        self.connection.setWordWrap(True)
+        side_layout.addWidget(self.connection)
+        add_button = QPushButton("Add selected song")
+        add_button.clicked.connect(self.add_selected_to_playlist)
+        side_layout.addWidget(add_button)
+        hint = QLabel(
+            "Double-click a song, or drag it, to place it on the chosen playlist. "
+            "You can also drag the song file onto a playlist inside ProPresenter."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("muted")
+        side_layout.addWidget(hint)
+        self.playlist_view = QListWidget()
+        self.playlist_view.setAcceptDrops(True)
+        self.playlist_view.dragEnterEvent = self._playlist_drag_enter  # type: ignore[method-assign]
+        self.playlist_view.dropEvent = self._playlist_drop  # type: ignore[method-assign]
+        side_layout.addWidget(self.playlist_view, 1)
+        port_row = QHBoxLayout()
+        port_row.addWidget(QLabel("API port"))
+        self.port = QLineEdit("50001")
+        self.port.setMaximumWidth(80)
+        self.port.editingFinished.connect(self.refresh_playlists)
+        port_row.addWidget(self.port)
+        port_row.addStretch()
+        side_layout.addLayout(port_row)
+        splitter.addWidget(side)
+        splitter.setSizes([360, 620, 280])
+        layout.addWidget(splitter, 1)
+
+        self.status = QStatusBar()
+        self.setStatusBar(self.status)
+
+        find_action = QAction(self)
+        find_action.setShortcut(QKeySequence.Find)
+        find_action.triggered.connect(self.search.setFocus)
+        self.addAction(find_action)
+
+        self.search_timer = QTimer(self)
+        self.search_timer.setSingleShot(True)
+        self.search_timer.setInterval(120)
+        self.search_timer.timeout.connect(self.run_search)
+
+    def _schedule_search(self) -> None:
+        self.search_timer.start()
+
+    def choose_library(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Choose the ProPresenter Libraries folder", str(self.library_root))
+        if not chosen:
+            return
+        self.library_root = Path(chosen)
+        parent = self.library_root.parent
+        if (parent / "Playlists").is_dir():
+            self.playlist_root = parent / "Playlists"
+        self.reload_library()
+
+    def reload_library(self) -> None:
+        self.library_label.setText(str(self.library_root))
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self.index = LibraryIndex(self.library_root)
+            self.index.scan()
+            self.refresh_playlists()
+            self.run_search()
+        finally:
+            QApplication.restoreOverrideCursor()
+        extra = f"  {len(self.index.errors)} files could not be read." if self.index.errors else ""
+        self.status.showMessage(f"{len(self.index.songs)} songs indexed.{extra}")
+
+    def refresh_playlists(self) -> None:
+        try:
+            port = int(self.port.text().strip() or "50001")
+        except ValueError:
+            port = 50001
+        self.api = ProPresenterApi(port=port)
+        self.playlists = list_playlists(self.playlist_root)
+        self.playlist_box.blockSignals(True)
+        self.playlist_box.clear()
+        if self.api.available():
+            self.connection.setText(f"ProPresenter is reachable on port {port}. Songs are added through ProPresenter.")
+            for playlist in self.api.playlists():
+                self.playlist_box.addItem(playlist.name, ("api", playlist.uuid, playlist.name))
+        else:
+            self.connection.setText(
+                "ProPresenter network API is off. Adding a song updates the playlist file. "
+                "Close ProPresenter first, or turn on Network in ProPresenter Settings and drag the song across."
+            )
+            for playlist in self.playlists:
+                if playlist.kind == "media":
+                    continue
+                self.playlist_box.addItem(playlist.name, ("file", str(playlist.path), playlist.name))
+        self.playlist_box.blockSignals(False)
+        self.show_playlist()
+
+    def run_search(self) -> None:
+        query = self.search.text()
+        self.visible_songs = self.index.search(query)
+        self.results.clear()
+        for song in self.visible_songs:
+            item = QListWidgetItem()
+            item.setData(Qt.UserRole, str(song.path))
+            item.setSizeHint(QSize(200, 78))
+            self.results.addItem(item)
+            label = QLabel(self._result_html(song, query))
+            label.setTextFormat(Qt.RichText)
+            label.setWordWrap(True)
+            label.setStyleSheet("background: transparent; padding: 4px;")
+            label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            self.results.setItemWidget(item, label)
+        count = len(self.visible_songs)
+        noun = "song" if count == 1 else "songs"
+        self.status.showMessage(f"{count} {noun} shown.")
+        if self.visible_songs:
+            self.results.setCurrentRow(0)
+        else:
+            self.viewer.setHtml("<p>No songs match this search.</p>")
+
+    def _result_html(self, song: IndexedSong, query: str) -> str:
+        hit = song.hit
+        title = song.title
+        title_html = highlight_html(title, hit.title_spans if hit and query.strip() else [])
+        snippet = hit.snippet if hit else song.document.lyrics[:140]
+        snippet_html = highlight_html(snippet, hit.snippet_spans if hit and query.strip() else [])
+        library = song.document.library
+        return (
+            f"<div><b>{title_html}</b> <span style='color:#9aa3ad'>{_escape(library)}</span>"
+            f"<div style='color:#d5dbe3; margin-top:4px'>{snippet_html}</div></div>"
+        )
+
+    def selected_song(self) -> IndexedSong | None:
+        row = self.results.currentRow()
+        if row < 0 or row >= len(self.visible_songs):
+            return None
+        return self.visible_songs[row]
+
+    def show_selected(self) -> None:
+        song = self.selected_song()
+        if song is None:
+            return
+        query = self.search.text().strip()
+        parts = [
+            "<style>span.hit{background:#f0c14b;color:#1c1f24;padding:0 1px;} "
+            "h2{margin-bottom:4px;} .group{color:#8ab4f8;margin-top:14px;} "
+            ".meta{color:#9aa3ad;}</style>"
+        ]
+        title_spans = find_spans(song.title, query) if query else []
+        parts.append(f"<h2>{highlight_html(song.title, title_spans)}</h2>")
+        parts.append(f"<div class='meta'>{_escape(str(song.path)).replace(chr(92), '/')}</div>")
+        current_group = None
+        for slide in song.document.slides:
+            if slide.group != current_group:
+                current_group = slide.group
+                if current_group:
+                    parts.append(f"<div class='group'>{_escape(current_group)}</div>")
+            spans = find_spans(slide.text, query) if query else []
+            if query and not spans:
+                for token in query.split():
+                    spans.extend(find_spans(slide.text, token))
+            body = highlight_html(slide.text, spans) if slide.text else "<i>Empty text</i>"
+            parts.append(f"<p>{body}</p>")
+        self.viewer.setHtml("".join(parts))
+
+    def show_playlist(self) -> None:
+        self.playlist_view.clear()
+        data = self.playlist_box.currentData()
+        if not data:
+            return
+        kind, ident, _name = data
+        if kind == "file":
+            for playlist in self.playlists:
+                if str(playlist.path) == ident:
+                    for entry in playlist.entries:
+                        self.playlist_view.addItem(entry.name)
+                    return
+        else:
+            self.playlist_view.addItem("Live playlist — add songs with the button, double-click, or drop.")
+
+    def add_selected_to_playlist(self) -> None:
+        song = self.selected_song()
+        if song is None:
+            return
+        self.add_song(song)
+
+    def add_song(self, song: IndexedSong) -> None:
+        data = self.playlist_box.currentData()
+        if not data:
+            QMessageBox.information(self, "No playlist", "Choose a playlist first.")
+            return
+        kind, ident, name = data
+        try:
+            if kind == "api":
+                self.api.add_song(ident, song.document.uuid, song.title)
+            else:
+                append_song(Path(ident), song.path, song.title)
+                self.playlists = list_playlists(self.playlist_root)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not add song", str(exc))
+            return
+        self.show_playlist()
+        self.status.showMessage(f"Added {song.title} to {name}.")
+
+    def _playlist_drag_enter(self, event) -> None:
+        if event.mimeData().hasUrls() or event.mimeData().hasText():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def _playlist_drop(self, event) -> None:
+        path_text = ""
+        if event.mimeData().hasUrls():
+            path_text = event.mimeData().urls()[0].toLocalFile()
+        elif event.mimeData().hasText():
+            path_text = event.mimeData().text()
+        for song in self.index.songs:
+            if str(song.path) == path_text:
+                self.add_song(song)
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def open_mass_edit(self) -> None:
+        dialog = MassEditDialog(self)
+        dialog.exec()
+
+
+def _escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def run(library: Path | None = None, playlists: Path | None = None) -> int:
+    app = QApplication.instance() or QApplication([])
+    app.setStyleSheet(STYLE)
+    window = MainWindow(library, playlists)
+    window.show()
+    return app.exec()

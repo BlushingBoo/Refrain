@@ -1,0 +1,82 @@
+from pathlib import Path
+
+from pplib.document import load_song, save_song
+from pplib.edits import EditSpec, apply_spec
+from pplib.library import LibraryIndex
+from pplib.playlist import append_song, read_playlist
+from pplib.rtf import rtf_to_text, text_to_rtf
+from pplib.sample import write_playlist, write_pro, write_pro6, write_sample_library
+from pplib.search import find_spans, search_song
+from pplib.wire import parse_message, serialize_message
+
+
+def test_rtf_round_trip_romanian():
+    text = "Şi ţara\nDomnului"
+    rtf = text_to_rtf(text)
+    assert rtf_to_text(rtf) == text
+
+
+def test_protobuf_round_trip_keeps_unknown_bytes(tmp_path: Path):
+    song = tmp_path / "song.pro"
+    write_pro(song, "Test", [("Vers 1", "Harul Tău")])
+    original = song.read_bytes()
+    assert serialize_message(parse_message(original)) == original
+
+
+def test_search_ignores_diacritics_and_symbols():
+    hit = search_song("Mare Este Dumnezeu", "Ma-re este\nDomnul!", "mare este")
+    assert hit is not None
+    assert hit.lyric_spans
+    folded = search_song("Sfânt", "Sfant este Domnul", "sfant")
+    assert folded is not None
+    spans = find_spans("Cântaţi-I", "cantati")
+    assert spans
+
+
+def test_old_romanian_and_trim():
+    spec = EditSpec(trim_lines=True, modern_romanian=True)
+    assert apply_spec("  şi ţine  ", spec) == "și ține"
+
+
+def test_pro_edit_preview_and_save(tmp_path: Path):
+    root = tmp_path / "ProPresenter"
+    write_sample_library(root)
+    index = LibraryIndex(root / "Libraries")
+    index.scan()
+    assert len(index.songs) == 3
+    hits = index.search("mare")
+    assert hits[0].title == "Mare Este Dumnezeu"
+    preview = index.preview(EditSpec(trim_lines=True, modern_romanian=True))
+    assert preview.songs_touched >= 1
+    failures = index.apply_preview(preview, tmp_path / "backup")
+    assert failures == []
+    edited = load_song(root / "Libraries" / "Default" / "Mare Este Dumnezeu.pro")
+    assert edited.slides[0].text.startswith("Mare este Dumnezeu")
+    assert "şi" not in edited.slides[0].text
+    assert "ș" in edited.slides[0].text
+
+
+def test_pro6_edit(tmp_path: Path):
+    path = tmp_path / "old.pro6"
+    write_pro6(path, "Vechi", [("Vers 1", "  ţine  ")])
+    song = load_song(path)
+    assert song.slides[0].text == "  ţine  "
+    save_song(song, ["ține"])
+    again = load_song(path)
+    assert again.slides[0].text == "ține"
+
+
+def test_playlist_append(tmp_path: Path):
+    song = tmp_path / "song.pro"
+    write_pro(song, "Test", [("Vers 1", "Text")])
+    playlist = tmp_path / "Duminică"
+    write_playlist(playlist, "Duminică")
+    append_song(playlist, song, "Test")
+    loaded = read_playlist(playlist)
+    assert loaded.entries
+    assert loaded.entries[0].name == "Test"
+
+
+def test_regex_replace():
+    spec = EditSpec(find=r"\s+$", replace="", regex=True)
+    assert apply_spec("linie   \nalta", spec) == "linie\nalta"
