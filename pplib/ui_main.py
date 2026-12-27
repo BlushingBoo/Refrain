@@ -598,7 +598,12 @@ class MainWindow(QMainWindow):
             )
             return
         try:
-            self.api.add_song(ident, song.document.uuid, song.title)
+            paths = {
+                indexed.document.uuid: indexed.path
+                for indexed in self.index.songs
+                if indexed.document.uuid
+            }
+            self.api.add_song(ident, song.document.uuid, song.title, song.path, paths)
         except Exception as exc:
             QMessageBox.warning(self, "Could not add song", str(exc))
             return

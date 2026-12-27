@@ -15,7 +15,16 @@ from pplib.wire import (
 )
 
 
-def write_pro(path: Path, title: str, slides: list[tuple[str, str]], song_uuid: str = "11111111-1111-1111-1111-111111111111") -> None:
+MASTER_ARRANGEMENT_UUID = "55555555-5555-5555-5555-555555555555"
+
+
+def write_pro(
+    path: Path,
+    title: str,
+    slides: list[tuple[str, str]],
+    song_uuid: str = "11111111-1111-1111-1111-111111111111",
+    arrangement_uuid: str = MASTER_ARRANGEMENT_UUID,
+) -> None:
     cues = []
     groups: dict[str, list[str]] = {}
     for index, (group, text) in enumerate(slides):
@@ -26,6 +35,7 @@ def write_pro(path: Path, title: str, slides: list[tuple[str, str]], song_uuid: 
         [
             make_field_message(2, Message([make_field_string(1, song_uuid)])),
             make_field_string(3, title),
+            make_field_message(10, Message([make_field_string(1, arrangement_uuid)])),
         ]
     )
     for group_index, (group, cue_ids) in enumerate(groups.items()):
