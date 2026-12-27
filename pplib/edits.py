@@ -30,6 +30,7 @@ class EditSpec:
     modern_romanian: bool = False
     collapse_spaces: bool = False
     repeat_brackets: bool = False
+    tidy_punctuation: bool = False
     whole_word: bool = False
 
 
@@ -66,7 +67,35 @@ def apply_spec(text: str, spec: EditSpec) -> str:
         updated = "\n".join(line.strip(" \t\u00a0\u200b\uFEFF") for line in updated.split("\n"))
     if spec.repeat_brackets:
         updated = "\n".join(fix_repeat_brackets(line) for line in updated.split("\n"))
+    if spec.tidy_punctuation:
+        updated = "\n".join(fix_punctuation(line) for line in updated.split("\n"))
     return updated
+
+
+_REPEAT_OPEN = "\u0001"
+_REPEAT_CLOSE = "\u0002"
+_CLOSING = ",.;:!?…"
+_OPENING_QUOTES = "„“«("
+_CLOSING_QUOTES = "”“»)"
+
+
+def fix_punctuation(line: str) -> str:
+    """Remove stray spaces around punctuation and add a missing space after it."""
+    updated = line.replace("/:", _REPEAT_OPEN).replace(":/", _REPEAT_CLOSE)
+    updated = re.sub(rf"[^\S\n]+([{re.escape(_CLOSING + _CLOSING_QUOTES)}])", r"\1", updated)
+    updated = re.sub(rf"([{re.escape(_OPENING_QUOTES)}])[^\S\n]+", r"\1", updated)
+    updated = re.sub(
+        rf"([{re.escape(_CLOSING)}])(?=[^\s\d{re.escape(_CLOSING + _CLOSING_QUOTES)}])",
+        r"\1 ",
+        updated,
+    )
+    updated = re.sub(
+        rf"(?<=[^\s{re.escape(_OPENING_QUOTES)}])([{re.escape(_OPENING_QUOTES)}])",
+        r" \1",
+        updated,
+    )
+    updated = re.sub(rf"([{re.escape(_CLOSING_QUOTES)}])(?=[^\s{re.escape(_CLOSING + _CLOSING_QUOTES)}])", r"\1 ", updated)
+    return updated.replace(_REPEAT_OPEN, "/:").replace(_REPEAT_CLOSE, ":/")
 
 
 def fix_repeat_brackets(line: str) -> str:
@@ -109,6 +138,7 @@ def spec_error(spec: EditSpec) -> str:
         and not spec.modern_romanian
         and not spec.collapse_spaces
         and not spec.repeat_brackets
+        and not spec.tidy_punctuation
     ):
         return "Choose a correction, or enter text to find."
     if spec.find:

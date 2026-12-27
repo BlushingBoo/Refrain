@@ -39,6 +39,18 @@ def test_old_romanian_and_trim():
     assert apply_spec("  şi ţine  ", spec) == "și ține"
 
 
+def test_punctuation_spacing():
+    spec = EditSpec(tidy_punctuation=True)
+    assert apply_spec("Domnul , mare.", spec) == "Domnul, mare."
+    assert apply_spec("Domnul,mare", spec) == "Domnul, mare"
+    assert apply_spec("Cine ?El a zis !", spec) == "Cine? El a zis!"
+    assert apply_spec("Ioan 3:16", spec) == "Ioan 3:16"
+    assert apply_spec("spune„pace ”", spec) == "spune „pace”"
+    assert apply_spec("/: Domnul :/", spec) == "/: Domnul :/"
+    assert apply_spec("Amin...", spec) == "Amin..."
+    assert apply_spec("Amin...El vine", spec) == "Amin... El vine"
+
+
 def test_repeat_brackets():
     spec = EditSpec(repeat_brackets=True)
     assert apply_spec("/:Domnul  :/", spec) == "/: Domnul :/"
