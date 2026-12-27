@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pplib.document import SONG_SUFFIXES, SlideText, SongDocument, load_song, save_song
-from pplib.edits import EditSpec, PreviewResult, SlideChange, apply_spec, spec_error
+from pplib.edits import EditSpec, PreviewResult, SlideChange, apply_spec, compile_pattern, spec_error
 from pplib.paths import app_data_dir
 from pplib.search import PreparedText, SearchHit, prepare_text, search_prepared
 
@@ -108,16 +108,18 @@ class LibraryIndex:
         hits.sort(key=lambda item: (-(item.hit.score if item.hit else 0), item.title.casefold()))
         return hits
 
-    def preview(self, spec: EditSpec, songs: list[IndexedSong] | None = None) -> PreviewResult:
+    def preview(self, spec: EditSpec, songs: list[IndexedSong] | None = None, progress=None) -> PreviewResult:
         problem = spec_error(spec)
         if problem:
             return PreviewResult(error=problem)
         targets = songs if songs is not None else self.songs
+        pattern = compile_pattern(spec) if spec.find else None
         changes: list[SlideChange] = []
         touched: set[str] = set()
-        for song in targets:
+        total = len(targets)
+        for done, song in enumerate(targets, start=1):
             for index, slide in enumerate(song.document.slides):
-                after = apply_spec(slide.text, spec)
+                after = apply_spec(slide.text, spec, pattern)
                 if after == slide.text:
                     continue
                 changes.append(
@@ -131,35 +133,46 @@ class LibraryIndex:
                     )
                 )
                 touched.add(str(song.path))
+            if progress is not None:
+                progress(done, total)
         return PreviewResult(changes, len(touched))
 
-    def apply_preview(self, preview: PreviewResult, backup_dir: Path | None = None) -> list[str]:
+    def apply_preview(self, preview: PreviewResult, backup_dir: Path | None = None, progress=None) -> list[str]:
         by_path: dict[str, list[SlideChange]] = {}
         for change in preview.changes:
             by_path.setdefault(change.song_path, []).append(change)
         failures: list[str] = []
         lookup = {str(song.path): song for song in self.songs}
-        for path_text, changes in by_path.items():
+        items = list(by_path.items())
+        total = len(items)
+        for done, (path_text, changes) in enumerate(items, start=1):
             song = lookup.get(path_text)
             if song is None:
                 failures.append(f"{path_text}: song is no longer in the index")
-                continue
-            texts = [slide.text for slide in song.document.slides]
-            for change in changes:
-                if change.slide_index >= len(texts) or texts[change.slide_index] != change.before:
-                    failures.append(f"{song.title}: lyrics changed since the preview")
-                    break
-                texts[change.slide_index] = change.after
             else:
-                try:
-                    if backup_dir is not None:
-                        _backup(song.path, self.root, backup_dir)
-                    save_song(song.document, texts)
-                except OSError as exc:
-                    failures.append(f"{song.title}: {exc}")
-                except ValueError as exc:
-                    failures.append(str(exc))
-        self.scan()
+                texts = [slide.text for slide in song.document.slides]
+                stale = False
+                for change in changes:
+                    if change.slide_index >= len(texts) or texts[change.slide_index] != change.before:
+                        failures.append(f"{song.title}: lyrics changed since the preview")
+                        stale = True
+                        break
+                    texts[change.slide_index] = change.after
+                if not stale:
+                    try:
+                        if backup_dir is not None:
+                            _backup(song.path, self.root, backup_dir)
+                        save_song(song.document, texts)
+                        song.lyrics = song.document.lyrics
+                        song.title_text = None
+                        song.lyric_text = None
+                        song.prepare()
+                    except OSError as exc:
+                        failures.append(f"{song.title}: {exc}")
+                    except ValueError as exc:
+                        failures.append(str(exc))
+            if progress is not None:
+                progress(done, total)
         return failures
 
 

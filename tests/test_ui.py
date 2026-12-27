@@ -24,6 +24,14 @@ def test_window_search_and_preview(tmp_path: Path):
     assert dialog.punctuation.text().startswith("Fix punctuation spacing")
     dialog.punctuation.setChecked(True)
     assert dialog.spec().tidy_punctuation
+    dialog.trim.setChecked(True)
+    dialog.run_preview()
+    dialog.wait_for_work()
+    assert dialog.preview is not None
+    assert dialog.preview.error == ""
+    assert dialog.preview.changes
+    assert dialog.progress.isHidden()
+    assert dialog.table.rowCount() == len(dialog.preview.changes)
     dialog.close()
     window.close()
     del app
