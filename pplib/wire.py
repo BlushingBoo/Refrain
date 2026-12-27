@@ -99,7 +99,7 @@ def encode_varint(value: int) -> bytes:
     return bytes(out)
 
 
-def parse_message(buf: bytes, depth: int = 0) -> Message:
+def parse_message(buf: bytes, depth: int = 0, verify: bool = True) -> Message:
     if depth > 40:
         raise WireError("message nested too deeply")
     fields: list[Field] = []
@@ -130,27 +130,41 @@ def parse_message(buf: bytes, depth: int = 0) -> Message:
                 raise WireError("truncated length-delimited field")
             payload = buf[pos : pos + size]
             pos += size
-            children = _maybe_children(payload, depth)
+            children = _maybe_children(payload, depth, verify)
             fields.append(Field(number, wire_type, data=payload, children=children))
         else:
             raise WireError(f"unsupported wire type {wire_type}")
     return Message(fields)
 
 
-def _maybe_children(payload: bytes, depth: int) -> list[Field] | None:
+def _maybe_children(payload: bytes, depth: int, verify: bool) -> list[Field] | None:
     if not payload or payload.startswith(b"{\\rtf") or payload.startswith(b"<?xml"):
         return None
+    # Plain titles and paths start with a normal character. Nested messages
+    # almost always start with a protobuf tag byte.
+    if not verify and _looks_like_plain_text(payload):
+        return None
     try:
-        parsed = parse_message(payload, depth + 1)
+        parsed = parse_message(payload, depth + 1, verify)
     except WireError:
         return None
     if not parsed.fields:
         return None
-    # Only treat the payload as a nested message when writing it back reproduces
-    # the original bytes. That keeps titles, paths, and lyric strings intact.
-    if serialize_message(parsed) != payload:
+    # Saving rewrites from the parsed tree, so only keep a nested message when
+    # writing it back reproduces the original bytes.
+    if verify and serialize_message(parsed) != payload:
         return None
     return parsed.fields
+
+
+def _looks_like_plain_text(payload: bytes) -> bool:
+    if payload[0] < 0x20:
+        return False
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return all(char.isprintable() or char in "\r\n\t" for char in text)
 
 
 def serialize_message(message: Message) -> bytes:
@@ -200,10 +214,10 @@ def make_field_message(number: int, message: Message) -> Field:
     return Field(number, 2, data=payload, children=list(message.fields))
 
 
-def try_parse(buf: bytes) -> Message | None:
+def try_parse(buf: bytes, verify: bool = True) -> Message | None:
     if not buf:
         return None
     try:
-        return parse_message(buf)
+        return parse_message(buf, verify=verify)
     except WireError:
         return None

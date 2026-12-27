@@ -5,6 +5,8 @@ from __future__ import annotations
 import unicodedata
 from dataclasses import dataclass
 
+_FOLD_CACHE: dict[str, str] = {}
+
 
 @dataclass(frozen=True)
 class Span:
@@ -35,11 +37,16 @@ def fold_text(text: str) -> tuple[str, list[int]]:
     folded: list[str] = []
     origin: list[int] = []
     for index, char in enumerate(text):
-        decomposed = unicodedata.normalize("NFKD", char)
-        for piece in decomposed:
-            if unicodedata.combining(piece):
-                continue
-            folded.append(piece.casefold())
+        folded_char = _FOLD_CACHE.get(char)
+        if folded_char is None:
+            pieces = []
+            for piece in unicodedata.normalize("NFKD", char):
+                if not unicodedata.combining(piece):
+                    pieces.append(piece.casefold())
+            folded_char = "".join(pieces)
+            _FOLD_CACHE[char] = folded_char
+        for piece in folded_char:
+            folded.append(piece)
             origin.append(index)
     return "".join(folded), origin
 
@@ -88,7 +95,15 @@ def find_spans(haystack: str, needle: str) -> list[Span]:
     return find_prepared(prepare_text(haystack), needle)
 
 
-def find_prepared(haystack: PreparedText, needle: str, folded_needle: str | None = None, compact_needle: str | None = None) -> list[Span]:
+def _contains(haystack: PreparedText, folded_needle: str, compact_needle: str) -> bool:
+    if folded_needle and folded_needle in haystack.folded:
+        return True
+    if compact_needle and compact_needle in haystack.compact:
+        return True
+    return False
+
+
+def find_prepared(haystack: PreparedText, needle: str, folded_needle: str | None = None, compact_needle: str | None = None, limit: int | None = None) -> list[Span]:
     query = needle.strip()
     if not query or not haystack.text:
         return []
@@ -104,6 +119,8 @@ def find_prepared(haystack: PreparedText, needle: str, folded_needle: str | None
             if found < 0:
                 break
             spans.extend(_spans_from_origin(haystack.origin, found, found + len(folded_needle)))
+            if limit is not None and len(spans) >= limit:
+                return _merge_spans(spans)
             start = found + max(1, len(folded_needle))
 
     if compact_needle and compact_needle != folded_needle:
@@ -166,23 +183,29 @@ def search_prepared(title: PreparedText, lyrics: PreparedText, query: str) -> Se
 
     folded_needle, _ = fold_text(query)
     compact_needle, _ = compact_text(query)
-    title_spans = find_prepared(title, query, folded_needle, compact_needle)
-    lyric_spans = find_prepared(lyrics, query, folded_needle, compact_needle)
     query_tokens = tokens(query)
-
+    title_hit = _contains(title, folded_needle, compact_needle)
+    lyric_hit = _contains(lyrics, folded_needle, compact_needle)
     token_hits = 0
     if query_tokens:
         for token in query_tokens:
             if token in title.compact or token in lyrics.compact:
                 token_hits += 1
-        # Highlight each token as well, so a multi-word query still lights up
-        # when the words are present but separated by other lyric text.
-        if token_hits == len(query_tokens) and not lyric_spans and not title_spans:
-            for token in query_tokens:
-                title_spans.extend(find_prepared(title, token))
-                lyric_spans.extend(find_prepared(lyrics, token))
-            title_spans = _merge_spans(title_spans)
-            lyric_spans = _merge_spans(lyric_spans)
+    if not title_hit and not lyric_hit and token_hits < len(query_tokens):
+        return None
+    if not title_hit and not lyric_hit and not query_tokens:
+        return None
+
+    title_spans = find_prepared(title, query, folded_needle, compact_needle) if title_hit else []
+    lyric_spans = find_prepared(lyrics, query, folded_needle, compact_needle, limit=8) if lyric_hit else []
+    # Highlight each token as well, so a multi-word query still lights up
+    # when the words are present but separated by other lyric text.
+    if query_tokens and token_hits == len(query_tokens) and not lyric_spans and not title_spans:
+        for token in query_tokens:
+            title_spans.extend(find_prepared(title, token))
+            lyric_spans.extend(find_prepared(lyrics, token, limit=8))
+        title_spans = _merge_spans(title_spans)
+        lyric_spans = _merge_spans(lyric_spans)
 
     if not title_spans and not lyric_spans:
         return None

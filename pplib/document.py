@@ -91,7 +91,7 @@ def _library_name(path: Path, library_root: Path | None) -> str:
 
 
 def _load_pro(path: Path, data: bytes, library: str) -> SongDocument:
-    message = try_parse(data)
+    message = try_parse(data, verify=False)
     if message is None:
         return SongDocument(path, path.stem, library, "pro", "", error="Not a readable ProPresenter document")
     title = message.string(3) or path.stem

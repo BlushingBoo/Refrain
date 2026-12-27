@@ -85,6 +85,19 @@ def test_playlist_append(tmp_path: Path):
     assert loaded.entries[0].name == "Test"
 
 
+def test_second_scan_reuses_cache(tmp_path: Path, monkeypatch):
+    root = tmp_path / "Libraries"
+    write_sample_library(tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))
+    first = LibraryIndex(root)
+    first.scan()
+    assert len(first.songs) == 3
+    second = LibraryIndex(root)
+    second.scan()
+    assert [song.title for song in second.songs] == [song.title for song in first.songs]
+    assert second.songs[0].document.slides[0].text == first.songs[0].document.slides[0].text
+
+
 def test_regex_replace():
     spec = EditSpec(find=r"\s+$", replace="", regex=True)
     assert apply_spec("linie   \nalta", spec) == "linie\nalta"

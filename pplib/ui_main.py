@@ -6,7 +6,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QMimeData, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDrag, QFont, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -136,6 +136,20 @@ class SongList(QListWidget):
         drag = QDrag(self)
         drag.setMimeData(mime)
         drag.exec(Qt.CopyAction)
+
+
+class ScanWorker(QThread):
+    finished_index = Signal(object)
+    progress = Signal(int, int)
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+
+    def run(self) -> None:
+        index = LibraryIndex(self.root)
+        index.scan(progress=self.progress.emit)
+        self.finished_index.emit(index)
 
 
 class MassEditDialog(QDialog):
@@ -301,6 +315,7 @@ class MainWindow(QMainWindow):
         self.visible_songs: list[IndexedSong] = []
         self.playlists: list[PlaylistFile] = []
         self.api = ProPresenterApi()
+        self._scanner: ScanWorker | None = None
         self._build()
         self.reload_library()
 
@@ -411,14 +426,26 @@ class MainWindow(QMainWindow):
 
     def reload_library(self) -> None:
         self.library_label.setText(str(self.library_root))
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            self.index = LibraryIndex(self.library_root)
-            self.index.scan()
-            self.refresh_playlists()
-            self.run_search()
-        finally:
-            QApplication.restoreOverrideCursor()
+        if self._scanner is not None and self._scanner.isRunning():
+            return
+        self.status.showMessage("Scanning library...")
+        self._scanner = ScanWorker(self.library_root)
+        self._scanner.progress.connect(self._scan_progress)
+        self._scanner.finished_index.connect(self._scan_finished)
+        self._scanner.start()
+
+    def wait_for_scan(self) -> None:
+        if self._scanner is not None:
+            self._scanner.wait()
+            QApplication.processEvents()
+
+    def _scan_progress(self, done: int, total: int) -> None:
+        self.status.showMessage(f"Scanning library... {done}/{total}")
+
+    def _scan_finished(self, index: LibraryIndex) -> None:
+        self.index = index
+        self.refresh_playlists()
+        self.run_search()
         extra = f"  {len(self.index.errors)} files could not be read." if self.index.errors else ""
         self.status.showMessage(f"{len(self.index.songs)} songs indexed.{extra}")
 
