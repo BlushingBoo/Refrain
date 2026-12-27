@@ -125,7 +125,7 @@ def _load_pro(path: Path, data: bytes, library: str) -> SongDocument:
     return SongDocument(path, title, library, "pro", song_uuid, slides)
 
 
-def _slides_from_presentation(presentation: Message) -> list[SlideText]:
+def _slides_from_presentation(presentation: Message, repair_leading_stars: bool = True) -> list[SlideText]:
     groups = _group_names(presentation)
     slides: list[SlideText] = []
     for cue_field in presentation.all(13):
@@ -151,7 +151,9 @@ def _slides_from_presentation(presentation: Message) -> list[SlideText]:
                 continue
             base = Message(base_field.children)
             for rtf_field in _rtf_fields_in_slide(base):
-                slides.append(SlideText(group, rtf_to_text(rtf_field.data), "pro", rtf_field))
+                slides.append(
+                    SlideText(group, rtf_to_text(rtf_field.data, repair_leading_stars), "pro", rtf_field)
+                )
     return slides
 
 
@@ -197,18 +199,32 @@ def _group_names(presentation: Message) -> dict[str, str]:
     return names
 
 
-def _fallback_rtf_slides(message: Message) -> list[SlideText]:
+def _fallback_rtf_slides(message: Message, repair_leading_stars: bool = True) -> list[SlideText]:
     slides: list[SlideText] = []
 
     def walk(node: Message) -> None:
         for item in node.fields:
             if item.wire_type == 2 and looks_like_rtf(item.data):
-                slides.append(SlideText("", rtf_to_text(item.data), "pro", item))
+                slides.append(SlideText("", rtf_to_text(item.data, repair_leading_stars), "pro", item))
             elif item.children is not None:
                 walk(Message(item.children))
 
     walk(message)
     return slides
+
+
+def stored_slide_texts(song: SongDocument) -> list[str]:
+    """Return slide text as stored, including leading stars an earlier save wrote."""
+    if song.format != "pro" or not song.path.is_file():
+        return [slide.text for slide in song.slides]
+    data = song.path.read_bytes()
+    message = try_parse(data, verify=False)
+    if message is None:
+        return [slide.text for slide in song.slides]
+    slides = _slides_from_presentation(message, repair_leading_stars=False)
+    if not slides:
+        slides = _fallback_rtf_slides(message, repair_leading_stars=False)
+    return [slide.text for slide in slides]
 
 
 def _write_pro_texts(path: Path, slide_texts: list[str]) -> None:
@@ -220,9 +236,10 @@ def _write_pro_texts(path: Path, slide_texts: list[str]) -> None:
     if len(slides) != len(slide_texts):
         raise ValueError(f"{path.name} changed on disk; rescan before saving")
     for slide, text in zip(slides, slide_texts):
-        if slide.text == text:
-            continue
         rtf_field: Field = slide.ref  # type: ignore[assignment]
+        stored = rtf_to_text(rtf_field.data, repair_leading_stars=False)
+        if slide.text == text and stored == text:
+            continue
         set_bytes(rtf_field, text_to_rtf(text, rtf_field.data))
     _atomic_write(path, serialize_message(message))
 

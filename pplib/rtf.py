@@ -25,7 +25,7 @@ _DESTINATIONS = {
 }
 
 
-def rtf_to_text(rtf: str | bytes) -> str:
+def rtf_to_text(rtf: str | bytes, repair_leading_stars: bool = True) -> str:
     if isinstance(rtf, bytes):
         raw = rtf.decode("latin-1")
     else:
@@ -85,6 +85,12 @@ def rtf_to_text(rtf: str | bytes) -> str:
             if nxt in "\r\n":
                 i += 1
                 continue
+            if nxt == "*":
+                # {\* ...} is an ignorable destination. ProPresenter writes three of
+                # these before the lyric; treating * as text puts *** on the slide.
+                i += 1
+                skip_depth = max(skip_depth, 1)
+                continue
             # Control word.
             start = i
             while i < n and raw[i].isalpha():
@@ -102,10 +108,6 @@ def rtf_to_text(rtf: str | bytes) -> str:
                 number = sign * int(raw[num_start:i])
             if i < n and raw[i] == " ":
                 i += 1
-            if word == "*":
-                # Ignorable destination. The next group is skipped by the caller
-                # only when we mark it; handle {\* ...} by skipping until matching.
-                continue
             if word in _DESTINATIONS or word == "upr":
                 skip_depth = max(skip_depth, 1)
                 continue
@@ -163,6 +165,22 @@ def rtf_to_text(rtf: str | bytes) -> str:
     # RTF often ends with a paragraph mark that is not part of the lyric.
     if text.endswith("\n"):
         text = text[:-1]
+    if repair_leading_stars:
+        return _drop_written_leading_stars(raw, text)
+    return text
+
+
+def _drop_written_leading_stars(raw: str, text: str) -> str:
+    """Remove leading *** that an earlier save wrote after misreading ProPresenter RTF.
+
+    Asterisks that are actually part of the lyric, including later in the line, stay.
+    """
+    if "{\\*" not in raw:
+        return text
+    while text.startswith("***"):
+        text = text[3:]
+        if text.startswith(" "):
+            text = text[1:]
     return text
 
 
