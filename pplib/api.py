@@ -65,6 +65,10 @@ class ProPresenterApi:
         playlist_path = _playlist_path(playlist_id)
         current = self._get(playlist_path)
         items = _playlist_items(current)
+        if _playlist_has_presentation(items, library_uuid):
+            raise RuntimeError(
+                f"{song_name} is already on that playlist. ProPresenter refuses a second copy, so the playlist was left unchanged."
+            )
         before = [_item_key(item) for item in items]
         items.append(
             {
@@ -92,7 +96,28 @@ class ProPresenterApi:
                 self._prepare_presentation_item(item, presentations, item_path)
             else:
                 item.setdefault("target_uuid", item.get("target_uuid") or "")
-        self._put(playlist_path, items)
+        payload = [_playlist_put_item(item, index) for index, item in enumerate(items)]
+        try:
+            self._put(playlist_path, payload)
+        except RuntimeError as exc:
+            if "(404)" not in str(exc):
+                raise
+            if _playlist_has_presentation(_playlist_items(self._get(playlist_path)), library_uuid):
+                raise RuntimeError(
+                    f"{song_name} is already on that playlist. ProPresenter refuses a second copy, so the playlist was left unchanged."
+                ) from exc
+            playlist_name = next((playlist.name for playlist in self.playlists() if playlist.uuid == playlist_id), "")
+            if playlist_name and playlist_name != playlist_id:
+                try:
+                    self._put(_playlist_path(playlist_name), payload)
+                except RuntimeError:
+                    raise RuntimeError(
+                        f"ProPresenter refused to add {song_name} to that playlist (404). The playlist was left unchanged."
+                    ) from exc
+            else:
+                raise RuntimeError(
+                    f"ProPresenter refused to add {song_name} to that playlist (404). The playlist was left unchanged."
+                ) from exc
         updated = _playlist_items(self._get(playlist_path))
         after = [_item_key(item) for item in updated]
         if after[: len(before)] != before or len(after) != len(before) + 1:
@@ -243,6 +268,51 @@ def _playlist_path(playlist_id: str) -> str:
     return "/v1/playlist/" + urllib.parse.quote(playlist_id, safe="")
 
 
+def _looks_like_uuid(value: str) -> bool:
+    parts = value.split("-")
+    return len(parts) == 5 and all(parts) and all(ch in "0123456789abcdefABCDEF-" for ch in value)
+
+
+def _playlist_has_presentation(items: list[dict[str, Any]], presentation_uuid: str) -> bool:
+    wanted = presentation_uuid.casefold()
+    for item in items:
+        info = item.get("presentation_info") if isinstance(item.get("presentation_info"), dict) else {}
+        found = {
+            str(info.get("presentation_uuid") or "").casefold(),
+            str(item.get("target_uuid") or "").casefold(),
+        }
+        if wanted and wanted in found:
+            return True
+    return False
+
+
+def _playlist_put_item(item: dict[str, Any], index: int) -> dict[str, Any]:
+    ident = item.get("id") if isinstance(item.get("id"), dict) else {}
+    cleaned = {
+        "id": {
+            "uuid": str(ident.get("uuid") or ""),
+            "name": str(ident.get("name") or ""),
+            "index": index,
+        },
+        "type": str(item.get("type") or "presentation"),
+        "is_hidden": bool(item.get("is_hidden")),
+        "is_pco": bool(item.get("is_pco")),
+        "target_uuid": str(item.get("target_uuid") or ""),
+    }
+    if item.get("destination"):
+        cleaned["destination"] = item.get("destination")
+    if isinstance(item.get("header_color"), dict):
+        cleaned["header_color"] = item["header_color"]
+    info = item.get("presentation_info")
+    if isinstance(info, dict):
+        cleaned["presentation_info"] = {
+            "presentation_uuid": str(info.get("presentation_uuid") or ""),
+            "arrangement_name": str(info.get("arrangement_name") or ""),
+            "arrangement_uuid": str(info.get("arrangement_uuid") or ""),
+        }
+    return cleaned
+
+
 def _arrangement_from_presentation(payload: Any, wanted_name: str = "") -> tuple[str, str]:
     if not isinstance(payload, dict):
         return "", ""
@@ -268,7 +338,8 @@ def _arrangement_from_presentation(payload: Any, wanted_name: str = "") -> tuple
         for arrangement_uuid, name in arrangements:
             if arrangement_uuid.casefold() == current.casefold():
                 return arrangement_uuid, name
-        return current, wanted_name
+        if _looks_like_uuid(current):
+            return current, wanted_name
     if arrangements and not wanted_name:
         return arrangements[0]
     return "", wanted_name
