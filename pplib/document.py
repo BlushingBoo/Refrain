@@ -217,14 +217,17 @@ def stored_slide_texts(song: SongDocument) -> list[str]:
     """Return slide text as stored, including leading stars an earlier save wrote."""
     if song.format != "pro" or not song.path.is_file():
         return [slide.text for slide in song.slides]
-    data = song.path.read_bytes()
-    message = try_parse(data, verify=False)
-    if message is None:
+    try:
+        data = song.path.read_bytes()
+        message = try_parse(data, verify=False)
+        if message is None:
+            return [slide.text for slide in song.slides]
+        slides = _slides_from_presentation(message, repair_leading_stars=False)
+        if not slides:
+            slides = _fallback_rtf_slides(message, repair_leading_stars=False)
+        return [slide.text for slide in slides]
+    except OSError:
         return [slide.text for slide in song.slides]
-    slides = _slides_from_presentation(message, repair_leading_stars=False)
-    if not slides:
-        slides = _fallback_rtf_slides(message, repair_leading_stars=False)
-    return [slide.text for slide in slides]
 
 
 def _write_pro_texts(path: Path, slide_texts: list[str]) -> None:

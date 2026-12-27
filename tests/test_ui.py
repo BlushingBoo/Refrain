@@ -33,5 +33,26 @@ def test_window_search_and_preview(tmp_path: Path):
     assert dialog.progress.isHidden()
     assert dialog.table.rowCount() == len(dialog.preview.changes)
     dialog.close()
+    locked = window.index.songs[0].path
+    handle = open(locked, "rb")
+    try:
+        import msvcrt
+
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        locked_dialog = MassEditDialog(window)
+        locked_dialog.trim.setChecked(True)
+        locked_dialog.run_preview()
+        locked_dialog.wait_for_work()
+        assert locked_dialog.preview is not None
+        assert locked_dialog.preview.error == ""
+        locked_dialog.close()
+    finally:
+        try:
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        handle.close()
     window.close()
     del app
