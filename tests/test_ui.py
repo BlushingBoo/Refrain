@@ -17,6 +17,6 @@ def test_window_search_and_preview(tmp_path: Path):
     window.run_search()
     assert window.results.count() == 1
     assert "Mare" in window.viewer.toPlainText()
-    assert window.playlist_box.count() >= 1
+    assert window.playlist_box.count() == 0
     window.close()
     del app

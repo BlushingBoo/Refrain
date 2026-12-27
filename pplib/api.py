@@ -39,22 +39,24 @@ class ProPresenterApi:
         return found
 
     def add_song(self, playlist_id: str, song_uuid: str, song_name: str) -> None:
-        if not song_uuid:
-            song_uuid = self.find_song_uuid(song_name)
-        if not song_uuid:
-            raise RuntimeError(f"ProPresenter did not report a library id for {song_name}")
+        library_uuid = self.find_song_uuid(song_name, song_uuid)
+        if not library_uuid:
+            raise RuntimeError(
+                f"ProPresenter did not find {song_name} in a loaded library, so the playlist was left unchanged."
+            )
         current = self._get(f"/v1/playlist/{playlist_id}")
-        items = _items_from_playlist_payload(current)
+        items = _playlist_items(current)
+        before = [_item_key(item) for item in items]
         items.append(
             {
-                "id": {"uuid": song_uuid, "name": song_name, "index": len(items)},
+                "id": {"uuid": library_uuid, "name": song_name, "index": len(items)},
                 "type": "presentation",
                 "is_hidden": False,
                 "is_pco": False,
-                "target_uuid": song_uuid,
+                "target_uuid": library_uuid,
                 "destination": "presentation",
                 "presentation_info": {
-                    "presentation_uuid": song_uuid,
+                    "presentation_uuid": library_uuid,
                     "arrangement_name": "",
                 },
             }
@@ -62,38 +64,57 @@ class ProPresenterApi:
         for index, item in enumerate(items):
             if isinstance(item.get("id"), dict):
                 item["id"]["index"] = index
-            item.setdefault("target_uuid", item.get("target_uuid") or "")
             item.setdefault("is_hidden", False)
             item.setdefault("is_pco", False)
+            if item.get("type") == "presentation":
+                presentation_uuid = ""
+                info = item.get("presentation_info")
+                if isinstance(info, dict):
+                    presentation_uuid = str(info.get("presentation_uuid") or "")
+                item["target_uuid"] = item.get("target_uuid") or presentation_uuid
+            else:
+                item.setdefault("target_uuid", item.get("target_uuid") or "")
         self._put(f"/v1/playlist/{playlist_id}", items)
+        updated = _playlist_items(self._get(f"/v1/playlist/{playlist_id}"))
+        after = [_item_key(item) for item in updated]
+        if after[: len(before)] != before or len(after) != len(before) + 1:
+            raise RuntimeError(
+                "ProPresenter did not keep the existing playlist items, so check the playlist before continuing."
+            )
 
-    def find_song_uuid(self, song_name: str) -> str:
+    def find_song_uuid(self, song_name: str, song_uuid: str = "") -> str:
         libraries = self._get("/v1/libraries")
-        for library in _as_list(libraries):
+        wanted_uuid = song_uuid.strip().casefold()
+        wanted_name = song_name.strip().casefold()
+        name_match = ""
+        for library in _library_nodes(libraries):
             library_id = _uuid_of(library)
             if not library_id:
                 continue
             listing = self._get(f"/v1/library/{library_id}")
-            for item in _as_list(listing.get("items") if isinstance(listing, dict) else listing):
+            for item in _library_nodes(listing):
+                item_uuid = _uuid_of(item)
                 name = ""
                 if isinstance(item, dict):
                     name = str(item.get("name") or (item.get("id") or {}).get("name") or "")
-                if name.casefold() == song_name.casefold():
-                    return _uuid_of(item)
-        return ""
+                if wanted_uuid and item_uuid.casefold() == wanted_uuid:
+                    return item_uuid
+                if not name_match and name.casefold() == wanted_name and item_uuid:
+                    name_match = item_uuid
+        return name_match
 
     def _walk_playlists(self, payload: Any, found: list[ApiPlaylist]) -> None:
-        for item in _as_list(payload):
+        for item in _playlist_nodes(payload):
             if not isinstance(item, dict):
                 continue
             name = str(item.get("name") or (item.get("id") or {}).get("name") or "")
             uuid = _uuid_of(item)
-            children = item.get("children") or item.get("playlists") or item.get("items")
-            field_type = str(item.get("field_type") or item.get("type") or "")
-            if uuid and name and field_type not in {"group", "folder"}:
+            kind = str(item.get("type") or "")
+            if kind == "group" or isinstance(item.get("playlists"), list):
+                self._walk_playlists(item.get("playlists") or [], found)
+                continue
+            if uuid and name and kind in {"", "playlist"}:
                 found.append(ApiPlaylist(uuid, name))
-            if children:
-                self._walk_playlists(children, found)
 
     def _get(self, path: str) -> Any:
         request = urllib.request.Request(self.base + path, method="GET")
@@ -127,13 +148,37 @@ class ProPresenterApi:
         return json.loads(raw.decode("utf-8"))
 
 
-def _as_list(payload: Any) -> list[Any]:
-    if payload is None:
-        return []
+def _playlist_items(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise RuntimeError("ProPresenter returned an unexpected playlist, so nothing was changed.")
+    items = []
+    for item in payload["items"]:
+        if not isinstance(item, dict):
+            raise RuntimeError("ProPresenter returned an unexpected playlist item, so nothing was changed.")
+        items.append(dict(item))
+    return items
+
+
+def _item_key(item: dict[str, Any]) -> tuple[str, str, str]:
+    ident = item.get("id") if isinstance(item.get("id"), dict) else {}
+    return (str(item.get("type") or ""), str(ident.get("uuid") or ""), str(ident.get("name") or ""))
+
+
+def _playlist_nodes(payload: Any) -> list[Any]:
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
-        for key in ("playlists", "items", "children", "data"):
+        if isinstance(payload.get("playlists"), list):
+            return payload["playlists"]
+        return [payload]
+    return []
+
+
+def _library_nodes(payload: Any) -> list[Any]:
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("items", "libraries", "playlists"):
             if isinstance(payload.get(key), list):
                 return payload[key]
         return [payload]
@@ -143,7 +188,7 @@ def _as_list(payload: Any) -> list[Any]:
 def _uuid_of(item: Any) -> str:
     if not isinstance(item, dict):
         return ""
-    if isinstance(item.get("uuid"), str):
+    if isinstance(item.get("uuid"), str) and item.get("uuid"):
         return item["uuid"]
     ident = item.get("id")
     if isinstance(ident, dict) and isinstance(ident.get("uuid"), str):
@@ -151,11 +196,3 @@ def _uuid_of(item: Any) -> str:
     if isinstance(ident, str):
         return ident
     return ""
-
-
-def _items_from_playlist_payload(payload: Any) -> list[dict[str, Any]]:
-    items = []
-    for item in _as_list(payload.get("items") if isinstance(payload, dict) else payload):
-        if isinstance(item, dict):
-            items.append(dict(item))
-    return items

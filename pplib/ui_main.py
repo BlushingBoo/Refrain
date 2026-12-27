@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QRect, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDrag, QFont, QKeySequence, QPainter
+from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -39,7 +40,7 @@ from pplib.api import ProPresenterApi
 from pplib.edits import EditSpec
 from pplib.library import IndexedSong, LibraryIndex
 from pplib.paths import app_data_dir, default_libraries_dir, default_playlists_dir
-from pplib.playlist import PlaylistFile, append_song, list_playlists
+from pplib.playlist import PlaylistFile, list_playlists
 from pplib.search import Span, find_spans, highlight_html
 
 STYLE = """
@@ -118,23 +119,9 @@ def _draw_highlighted(painter: QPainter, rect: QRect, text: str, spans: list[Spa
 class SongList(QListWidget):
     def __init__(self) -> None:
         super().__init__()
-        self.setDragEnabled(True)
+        self.setDragEnabled(False)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setSpacing(4)
-
-    def startDrag(self, _actions) -> None:
-        item = self.currentItem()
-        if item is None:
-            return
-        path = item.data(Qt.UserRole)
-        if not path:
-            return
-        mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(path)])
-        mime.setText(path)
-        drag = QDrag(self)
-        drag.setMimeData(mime)
-        drag.exec(Qt.CopyAction)
 
 
 class MassEditDialog(QDialog):
@@ -336,7 +323,7 @@ class MainWindow(QMainWindow):
         self.results.setUniformItemSizes(True)
         self.results.setItemDelegate(SongDelegate(self.results))
         self.results.currentItemChanged.connect(self.show_selected)
-        self.results.itemDoubleClicked.connect(lambda _item: self.add_selected_to_playlist())
+        self.results.itemDoubleClicked.connect(lambda _item: self.reveal_selected())
         splitter.addWidget(self.results)
 
         self.viewer = QTextBrowser()
@@ -358,8 +345,9 @@ class MainWindow(QMainWindow):
         add_button.clicked.connect(self.add_selected_to_playlist)
         side_layout.addWidget(add_button)
         hint = QLabel(
-            "Double-click a song, or drag it, to place it on the chosen playlist. "
-            "You can also drag the song file onto a playlist inside ProPresenter."
+            "Double-click a song to show its file in Explorer. "
+            "Add selected song places the existing library song on the chosen playlist. "
+            "Turn on Network in ProPresenter Settings so this can happen without importing the file again."
         )
         hint.setWordWrap(True)
         hint.setObjectName("muted")
@@ -435,13 +423,9 @@ class MainWindow(QMainWindow):
                 self.playlist_box.addItem(playlist.name, ("api", playlist.uuid, playlist.name))
         else:
             self.connection.setText(
-                "ProPresenter network API is off. Adding a song updates the playlist file. "
-                "Close ProPresenter first, or turn on Network in ProPresenter Settings and drag the song across."
+                "ProPresenter network API is off. Turn on Network in ProPresenter Settings to add a song "
+                "without importing the file again. Double-click still shows the song file in Explorer."
             )
-            for playlist in self.playlists:
-                if playlist.kind == "media":
-                    continue
-                self.playlist_box.addItem(playlist.name, ("file", str(playlist.path), playlist.name))
         self.playlist_box.blockSignals(False)
         self.show_playlist()
 
@@ -523,7 +507,14 @@ class MainWindow(QMainWindow):
                         self.playlist_view.addItem(entry.name)
                     return
         else:
-            self.playlist_view.addItem("Live playlist — add songs with the button, double-click, or drop.")
+            self.playlist_view.addItem("Use Add selected song to place a library song on this playlist.")
+
+    def reveal_selected(self) -> None:
+        song = self.selected_song()
+        if song is None:
+            return
+        reveal_in_explorer(song.path)
+        self.status.showMessage(f"Showing {song.path.name} in Explorer.")
 
     def add_selected_to_playlist(self) -> None:
         song = self.selected_song()
@@ -534,15 +525,23 @@ class MainWindow(QMainWindow):
     def add_song(self, song: IndexedSong) -> None:
         data = self.playlist_box.currentData()
         if not data:
-            QMessageBox.information(self, "No playlist", "Choose a playlist first.")
+            QMessageBox.information(
+                self,
+                "No playlist",
+                "Turn on Network in ProPresenter Settings, then choose a playlist.",
+            )
             return
         kind, ident, name = data
+        if kind != "api":
+            QMessageBox.information(
+                self,
+                "ProPresenter network API is off",
+                "Adding a song by rewriting playlist files can replace playlists. "
+                "Turn on Network in ProPresenter Settings and try again.",
+            )
+            return
         try:
-            if kind == "api":
-                self.api.add_song(ident, song.document.uuid, song.title)
-            else:
-                append_song(Path(ident), song.path, song.title)
-                self.playlists = list_playlists(self.playlist_root)
+            self.api.add_song(ident, song.document.uuid, song.title)
         except Exception as exc:
             QMessageBox.warning(self, "Could not add song", str(exc))
             return
@@ -571,6 +570,10 @@ class MainWindow(QMainWindow):
     def open_mass_edit(self) -> None:
         dialog = MassEditDialog(self)
         dialog.exec()
+
+
+def reveal_in_explorer(path: Path) -> None:
+    subprocess.Popen(["explorer", f"/select,{path}"])
 
 
 def _escape(text: str) -> str:
