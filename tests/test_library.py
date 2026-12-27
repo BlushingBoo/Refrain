@@ -99,6 +99,26 @@ def test_second_scan_reuses_cache(tmp_path: Path, monkeypatch):
     assert second.songs[0].document.slides[0].text == first.songs[0].document.slides[0].text
 
 
+def test_reads_propresenter_network_port(tmp_path: Path, monkeypatch):
+    from pplib.paths import read_propresenter_api_port
+    from pplib.wire import Message, make_field_message, make_field_string, make_field_varint, serialize_message
+
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    preferences = tmp_path / "Roaming" / "RenewedVision" / "ProPresenter" / "Preferences"
+    preferences.mkdir(parents=True)
+    network = Message(
+        [
+            make_field_varint(1, 1),
+            make_field_string(2, "Booth"),
+            make_field_varint(3, 1025),
+        ]
+    )
+    document = Message([make_field_message(5, Message([make_field_message(1, network)]))])
+    (preferences / "network.pref").write_bytes(serialize_message(document))
+    assert read_propresenter_api_port() == 1025
+
+
 def test_api_port_is_remembered(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert load_api_port() == 50001

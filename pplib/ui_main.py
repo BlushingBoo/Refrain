@@ -39,7 +39,14 @@ from PySide6.QtWidgets import (
 from pplib.api import ProPresenterApi
 from pplib.edits import EditSpec
 from pplib.library import IndexedSong, LibraryIndex
-from pplib.paths import app_data_dir, default_libraries_dir, default_playlists_dir, load_api_port, save_api_port
+from pplib.paths import (
+    app_data_dir,
+    default_libraries_dir,
+    default_playlists_dir,
+    load_api_port,
+    read_propresenter_api_port,
+    save_api_port,
+)
 from pplib.playlist import PlaylistFile, list_playlists
 from pplib.search import Span, find_spans, highlight_html
 
@@ -388,7 +395,7 @@ class MainWindow(QMainWindow):
         side_layout.addWidget(self.playlist_view, 1)
         port_row = QHBoxLayout()
         port_row.addWidget(QLabel("API port"))
-        self.port = QLineEdit(str(load_api_port()))
+        self.port = QLineEdit(str(self._startup_port()))
         self.port.setMaximumWidth(80)
         self.port.editingFinished.connect(self.refresh_playlists)
         port_row.addWidget(self.port)
@@ -448,6 +455,12 @@ class MainWindow(QMainWindow):
         self.run_search()
         extra = f"  {len(self.index.errors)} files could not be read." if self.index.errors else ""
         self.status.showMessage(f"{len(self.index.songs)} songs indexed.{extra}")
+
+    def _startup_port(self) -> int:
+        detected = read_propresenter_api_port(self.library_root)
+        if detected is not None:
+            return detected
+        return load_api_port()
 
     def refresh_playlists(self) -> None:
         try:

@@ -66,6 +66,68 @@ def app_data_dir() -> Path:
     return path
 
 
+def read_propresenter_api_port(library_root: Path | None = None) -> int | None:
+    """Read the network API port from ProPresenter's own preferences files."""
+    for folder in _preference_dirs(library_root):
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+            if not path.is_file() or path.stat().st_size > 2_000_000:
+                continue
+            port = _port_from_preferences(path)
+            if port is not None:
+                return port
+    return None
+
+
+def _preference_dirs(library_root: Path | None) -> list[Path]:
+    folders: list[Path] = []
+    appdata = os.environ.get("APPDATA")
+    local = os.environ.get("LOCALAPPDATA")
+    if appdata:
+        folders.append(Path(appdata) / "RenewedVision" / "ProPresenter" / "Preferences")
+    if local:
+        folders.append(Path(local) / "RenewedVision" / "ProPresenter" / "Preferences")
+    if library_root is not None:
+        support = library_root.parent if library_root.name.casefold() == "libraries" else library_root
+        folders.append(support / "Configuration")
+        folders.append(support / "Preferences")
+    # Keep the first occurrence of each folder.
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for folder in folders:
+        key = str(folder).casefold()
+        if key not in seen:
+            seen.add(key)
+            unique.append(folder)
+    return unique
+
+
+def _port_from_preferences(path: Path) -> int | None:
+    from pplib.wire import try_parse
+
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    message = try_parse(data, verify=False)
+    if message is None:
+        return None
+    network = message.message(5)
+    if network is None:
+        return None
+    settings = network.message(1)
+    if settings is None:
+        return None
+    port = settings.varint(3, 0)
+    if not 1 <= port <= 65535:
+        return None
+    # A preferences network block also stores the enable flag or the network name.
+    if settings.first(1) is None and not settings.string(2):
+        return None
+    return port
+
+
 def load_api_port(default: int = 50001) -> int:
     path = app_data_dir() / "settings.json"
     if not path.is_file():
