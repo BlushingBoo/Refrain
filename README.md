@@ -4,6 +4,8 @@ A library indexer and mass editing tool for ProPresenter.
 
 Refrain finds songs in a ProPresenter library and corrects lyric text in bulk.
 
+Download the Windows build: [Refrain.exe](https://github.com/BlushingBoo/Refrain/releases/latest/download/Refrain.exe)
+
 It targets ProPresenter 21.4, which still stores each song as its own file. It also reads older `.pro6`, `.pro5`, and `.pro4` libraries.
 
 ## What it does
@@ -37,7 +39,9 @@ python -m pplib --sample "$env:TEMP\ProPresenterSample"
 powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
 
-The executable is written to `dist\ProPresenterLibrary.exe`.
+The executable is written to `dist\Refrain.exe`.
+
+The window opens while the library is scanned. Later launches reuse a cache of songs that have not changed.
 
 ## Before editing songs
 
