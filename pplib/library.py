@@ -7,13 +7,24 @@ from pathlib import Path
 
 from pplib.document import SONG_SUFFIXES, SongDocument, load_song, save_song
 from pplib.edits import EditSpec, PreviewResult, SlideChange, apply_spec, spec_error
-from pplib.search import SearchHit, search_song
+from pplib.search import PreparedText, SearchHit, prepare_text, search_prepared
 
 
 @dataclass
 class IndexedSong:
     document: SongDocument
     hit: SearchHit | None = None
+    lyrics: str = ""
+    title_text: PreparedText | None = None
+    lyric_text: PreparedText | None = None
+    prepare_cache: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.prepare_cache:
+            return
+        self.lyrics = self.document.lyrics
+        self.title_text = prepare_text(self.document.title)
+        self.lyric_text = prepare_text(self.lyrics)
 
     @property
     def title(self) -> str:
@@ -55,10 +66,21 @@ class LibraryIndex:
             return list(self.songs)
         hits: list[IndexedSong] = []
         for song in self.songs:
-            hit = search_song(song.document.title, song.document.lyrics, query)
+            title_text = song.title_text or prepare_text(song.title)
+            lyric_text = song.lyric_text or prepare_text(song.lyrics)
+            hit = search_prepared(title_text, lyric_text, query)
             if hit is None:
                 continue
-            hits.append(IndexedSong(song.document, hit))
+            hits.append(
+                IndexedSong(
+                    song.document,
+                    hit,
+                    song.lyrics,
+                    song.title_text,
+                    song.lyric_text,
+                    prepare_cache=False,
+                )
+            )
         hits.sort(key=lambda item: (-(item.hit.score if item.hit else 0), item.title.casefold()))
         return hits
 

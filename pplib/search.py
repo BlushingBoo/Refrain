@@ -21,6 +21,15 @@ class SearchHit:
     snippet_spans: list[Span]
 
 
+@dataclass
+class PreparedText:
+    text: str
+    folded: str
+    origin: list[int]
+    compact: str
+    compact_origin: list[int]
+
+
 def fold_text(text: str) -> tuple[str, list[int]]:
     """Return case-folded text with diacritics removed, plus a map to original indexes."""
     folded: list[str] = []
@@ -38,6 +47,10 @@ def fold_text(text: str) -> tuple[str, list[int]]:
 def compact_text(text: str) -> tuple[str, list[int]]:
     """Letters and digits only, after folding, so punctuation and spaces do not block a match."""
     folded, origin = fold_text(text)
+    return compact_folded(folded, origin)
+
+
+def compact_folded(folded: str, origin: list[int]) -> tuple[str, list[int]]:
     compact: list[str] = []
     compact_origin: list[int] = []
     for char, source in zip(folded, origin):
@@ -45,6 +58,12 @@ def compact_text(text: str) -> tuple[str, list[int]]:
             compact.append(char)
             compact_origin.append(source)
     return "".join(compact), compact_origin
+
+
+def prepare_text(text: str) -> PreparedText:
+    folded, origin = fold_text(text)
+    compact, compact_origin = compact_folded(folded, origin)
+    return PreparedText(text, folded, origin, compact, compact_origin)
 
 
 def _spans_from_origin(origin: list[int], start: int, end: int) -> list[Span]:
@@ -66,39 +85,42 @@ def _spans_from_origin(origin: list[int], start: int, end: int) -> list[Span]:
 
 
 def find_spans(haystack: str, needle: str) -> list[Span]:
+    return find_prepared(prepare_text(haystack), needle)
+
+
+def find_prepared(haystack: PreparedText, needle: str, folded_needle: str | None = None, compact_needle: str | None = None) -> list[Span]:
     query = needle.strip()
-    if not query or not haystack:
+    if not query or not haystack.text:
         return []
     spans: list[Span] = []
-
-    folded_hay, folded_origin = fold_text(haystack)
-    folded_needle, _ = fold_text(query)
+    if folded_needle is None:
+        folded_needle, _ = fold_text(query)
+    if compact_needle is None:
+        compact_needle, _ = compact_text(query)
     if folded_needle:
         start = 0
         while True:
-            found = folded_hay.find(folded_needle, start)
+            found = haystack.folded.find(folded_needle, start)
             if found < 0:
                 break
-            spans.extend(_spans_from_origin(folded_origin, found, found + len(folded_needle)))
+            spans.extend(_spans_from_origin(haystack.origin, found, found + len(folded_needle)))
             start = found + max(1, len(folded_needle))
 
-    compact_hay, compact_origin = compact_text(haystack)
-    compact_needle, _ = compact_text(query)
     if compact_needle and compact_needle != folded_needle:
         start = 0
         while True:
-            found = compact_hay.find(compact_needle, start)
+            found = haystack.compact.find(compact_needle, start)
             if found < 0:
                 break
-            spans.extend(_spans_from_origin(compact_origin, found, found + len(compact_needle)))
+            spans.extend(_spans_from_origin(haystack.compact_origin, found, found + len(compact_needle)))
             start = found + max(1, len(compact_needle))
     elif compact_needle and not spans:
         start = 0
         while True:
-            found = compact_hay.find(compact_needle, start)
+            found = haystack.compact.find(compact_needle, start)
             if found < 0:
                 break
-            spans.extend(_spans_from_origin(compact_origin, found, found + len(compact_needle)))
+            spans.extend(_spans_from_origin(haystack.compact_origin, found, found + len(compact_needle)))
             start = found + max(1, len(compact_needle))
 
     return _merge_spans(spans)
@@ -134,42 +156,39 @@ def tokens(query: str) -> list[str]:
 
 
 def search_song(title: str, lyrics: str, query: str) -> SearchHit | None:
+    return search_prepared(prepare_text(title), prepare_text(lyrics), query)
+
+
+def search_prepared(title: PreparedText, lyrics: PreparedText, query: str) -> SearchHit | None:
     query = query.strip()
     if not query:
-        return SearchHit(0, [], [], _snippet(lyrics, []), [])
+        return SearchHit(0, [], [], _snippet(lyrics.text, []), [])
 
-    title_spans = find_spans(title, query)
-    lyric_spans = find_spans(lyrics, query)
+    folded_needle, _ = fold_text(query)
+    compact_needle, _ = compact_text(query)
+    title_spans = find_prepared(title, query, folded_needle, compact_needle)
+    lyric_spans = find_prepared(lyrics, query, folded_needle, compact_needle)
     query_tokens = tokens(query)
-    title_compact, _ = compact_text(title)
-    lyric_compact, _ = compact_text(lyrics)
 
     token_hits = 0
     if query_tokens:
         for token in query_tokens:
-            if token in title_compact or token in lyric_compact:
+            if token in title.compact or token in lyrics.compact:
                 token_hits += 1
-                if token not in compact_text(query)[0]:
-                    pass
         # Highlight each token as well, so a multi-word query still lights up
         # when the words are present but separated by other lyric text.
         if token_hits == len(query_tokens) and not lyric_spans and not title_spans:
             for token in query_tokens:
-                title_spans.extend(find_spans(title, token))
-                lyric_spans.extend(find_spans(lyrics, token))
+                title_spans.extend(find_prepared(title, token))
+                lyric_spans.extend(find_prepared(lyrics, token))
             title_spans = _merge_spans(title_spans)
             lyric_spans = _merge_spans(lyric_spans)
 
-    if not title_spans and not lyric_spans and token_hits < len(query_tokens):
-        return None
-    if not title_spans and not lyric_spans and not query_tokens:
-        return None
     if not title_spans and not lyric_spans:
         return None
 
     score = 0
-    query_compact, _ = compact_text(query)
-    if title_compact == query_compact:
+    if title.compact == compact_needle:
         score += 1000
     elif title_spans:
         score += 400
@@ -178,7 +197,7 @@ def search_song(title: str, lyrics: str, query: str) -> SearchHit | None:
     score += token_hits * 10
     score += min(len(lyric_spans), 8)
 
-    snippet, snippet_spans = _snippet_with_spans(lyrics, lyric_spans)
+    snippet, snippet_spans = _snippet_with_spans(lyrics.text, lyric_spans)
     return SearchHit(score, title_spans, lyric_spans, snippet, snippet_spans)
 
 

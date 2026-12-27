@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDrag, QKeySequence
+from PySide6.QtCore import QMimeData, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QDrag, QFont, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStatusBar,
+    QStyledItemDelegate,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
@@ -38,7 +40,7 @@ from pplib.edits import EditSpec
 from pplib.library import IndexedSong, LibraryIndex
 from pplib.paths import app_data_dir, default_libraries_dir, default_playlists_dir
 from pplib.playlist import PlaylistFile, append_song, list_playlists
-from pplib.search import find_spans, highlight_html
+from pplib.search import Span, find_spans, highlight_html
 
 STYLE = """
 QMainWindow, QDialog, QWidget { background: #1c1f24; color: #e8eaed; font-size: 14px; }
@@ -53,6 +55,64 @@ QHeaderView::section { background: #262b33; color: #e8eaed; padding: 6px; border
 QStatusBar { background: #15181d; color: #c5ccd4; }
 .hit, span.hit { background: #f0c14b; color: #1c1f24; }
 """
+
+
+class SongDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(200, 64)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        painter.save()
+        selected = bool(option.state & QStyle.State_Selected)
+        painter.fillRect(option.rect, QColor("#243044") if selected else QColor("#12151a"))
+        song = index.data(Qt.UserRole + 1)
+        if song is None:
+            painter.restore()
+            return
+        hit = song.hit
+        title_spans = hit.title_spans if hit else []
+        snippet = hit.snippet if hit else song.lyrics[:140]
+        snippet_spans = hit.snippet_spans if hit else []
+        title_font = QFont(option.font)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        title_rect = option.rect.adjusted(8, 6, -8, 0)
+        _draw_highlighted(painter, title_rect, song.title, title_spans, QColor("#e8eaed"))
+        library_x = title_rect.left() + painter.fontMetrics().horizontalAdvance(song.title) + 8
+        painter.setPen(QColor("#9aa3ad"))
+        painter.setFont(option.font)
+        painter.drawText(library_x, title_rect.top() + painter.fontMetrics().ascent(), song.document.library)
+        snippet_rect = option.rect.adjusted(8, 30, -8, -4)
+        _draw_highlighted(painter, snippet_rect, snippet.replace("\n", " "), snippet_spans, QColor("#d5dbe3"))
+        painter.restore()
+
+
+def _draw_highlighted(painter: QPainter, rect: QRect, text: str, spans: list[Span], color: QColor) -> None:
+    metrics = painter.fontMetrics()
+    painter.save()
+    painter.setClipRect(rect)
+    x = rect.left()
+    baseline = rect.top() + metrics.ascent()
+    cursor = 0
+    for span in spans:
+        start = max(0, min(len(text), span.start))
+        end = max(start, min(len(text), span.end))
+        if start > cursor:
+            painter.setPen(color)
+            chunk = text[cursor:start]
+            painter.drawText(x, baseline, chunk)
+            x += metrics.horizontalAdvance(chunk)
+        marked = text[start:end]
+        width = metrics.horizontalAdvance(marked)
+        painter.fillRect(x, rect.top(), width, metrics.height(), QColor("#f0c14b"))
+        painter.setPen(QColor("#1c1f24"))
+        painter.drawText(x, baseline, marked)
+        x += width
+        cursor = end
+    if cursor < len(text):
+        painter.setPen(color)
+        painter.drawText(x, baseline, text[cursor:])
+    painter.restore()
 
 
 class SongList(QListWidget):
@@ -274,6 +334,7 @@ class MainWindow(QMainWindow):
         splitter = QSplitter()
         self.results = SongList()
         self.results.setUniformItemSizes(True)
+        self.results.setItemDelegate(SongDelegate(self.results))
         self.results.currentItemChanged.connect(self.show_selected)
         self.results.itemDoubleClicked.connect(lambda _item: self.add_selected_to_playlist())
         splitter.addWidget(self.results)
@@ -387,18 +448,15 @@ class MainWindow(QMainWindow):
     def run_search(self) -> None:
         query = self.search.text()
         self.visible_songs = self.index.search(query)
+        self.results.setUpdatesEnabled(False)
         self.results.clear()
         for song in self.visible_songs:
-            item = QListWidgetItem()
+            item = QListWidgetItem(song.title)
             item.setData(Qt.UserRole, str(song.path))
-            item.setSizeHint(QSize(200, 78))
+            item.setData(Qt.UserRole + 1, song)
+            item.setSizeHint(QSize(200, 64))
             self.results.addItem(item)
-            label = QLabel(self._result_html(song, query))
-            label.setTextFormat(Qt.RichText)
-            label.setWordWrap(True)
-            label.setStyleSheet("background: transparent; padding: 4px;")
-            label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-            self.results.setItemWidget(item, label)
+        self.results.setUpdatesEnabled(True)
         count = len(self.visible_songs)
         noun = "song" if count == 1 else "songs"
         self.status.showMessage(f"{count} {noun} shown.")
@@ -411,7 +469,7 @@ class MainWindow(QMainWindow):
         hit = song.hit
         title = song.title
         title_html = highlight_html(title, hit.title_spans if hit and query.strip() else [])
-        snippet = hit.snippet if hit else song.document.lyrics[:140]
+        snippet = hit.snippet if hit else song.lyrics[:140]
         snippet_html = highlight_html(snippet, hit.snippet_spans if hit and query.strip() else [])
         library = song.document.library
         return (
