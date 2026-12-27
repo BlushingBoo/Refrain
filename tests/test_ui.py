@@ -6,7 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from pplib.sample import write_sample_library
-from pplib.ui_main import MainWindow
+from pplib.ui_main import MainWindow, MassEditDialog
 
 
 def test_window_search_and_preview(tmp_path: Path):
@@ -19,5 +19,11 @@ def test_window_search_and_preview(tmp_path: Path):
     assert window.results.count() == 1
     assert "Mare" in window.viewer.toPlainText()
     assert window.playlist_box.count() == 0
+    assert window.windowTitle() == "Refrain"
+    dialog = MassEditDialog(window)
+    assert dialog.punctuation.text().startswith("Fix punctuation spacing")
+    dialog.punctuation.setChecked(True)
+    assert dialog.spec().tidy_punctuation
+    dialog.close()
     window.close()
     del app

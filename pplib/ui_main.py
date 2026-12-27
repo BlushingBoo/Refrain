@@ -178,6 +178,10 @@ class MassEditDialog(QDialog):
         layout.addLayout(presets)
         self.brackets = QCheckBox("Fix repetition marks /: and :/ (spaces inside, after /:, or before :/)")
         layout.addWidget(self.brackets)
+        self.punctuation = QCheckBox(
+            "Fix punctuation spacing (no space before , . ; : ! ? and a space after)"
+        )
+        layout.addWidget(self.punctuation)
 
         form = QFormLayout()
         self.find = QLineEdit()
@@ -210,7 +214,16 @@ class MassEditDialog(QDialog):
         header.setSectionResizeMode(3, QHeaderView.Stretch)
         layout.addWidget(self.table)
 
-        for widget in (self.trim, self.romanian, self.collapse, self.brackets, self.regex, self.case, self.word):
+        for widget in (
+            self.trim,
+            self.romanian,
+            self.collapse,
+            self.brackets,
+            self.punctuation,
+            self.regex,
+            self.case,
+            self.word,
+        ):
             widget.toggled.connect(self.invalidate_preview)
         self.find.textChanged.connect(self.invalidate_preview)
         self.replace.textChanged.connect(self.invalidate_preview)
@@ -247,6 +260,7 @@ class MassEditDialog(QDialog):
             modern_romanian=self.romanian.isChecked(),
             collapse_spaces=self.collapse.isChecked(),
             repeat_brackets=self.brackets.isChecked(),
+            tidy_punctuation=self.punctuation.isChecked(),
             whole_word=self.word.isChecked(),
         )
 
@@ -308,7 +322,7 @@ class MassEditDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self, library: Path | None = None, playlists: Path | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("ProPresenter Library")
+        self.setWindowTitle("Refrain")
         screen = QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
@@ -649,6 +663,8 @@ def _escape(text: str) -> str:
 
 def run(library: Path | None = None, playlists: Path | None = None) -> int:
     app = QApplication.instance() or QApplication([])
+    app.setApplicationName("Refrain")
+    app.setApplicationDisplayName("Refrain")
     app.setStyleSheet(STYLE)
     window = MainWindow(library, playlists)
     window.show()
