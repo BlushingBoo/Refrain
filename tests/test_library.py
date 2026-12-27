@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from pplib.document import load_song, save_song
+from pplib.paths import load_api_port, save_api_port
 from pplib.edits import EditSpec, apply_spec
 from pplib.library import LibraryIndex
 from pplib.playlist import append_song, read_playlist
@@ -96,6 +97,13 @@ def test_second_scan_reuses_cache(tmp_path: Path, monkeypatch):
     second.scan()
     assert [song.title for song in second.songs] == [song.title for song in first.songs]
     assert second.songs[0].document.slides[0].text == first.songs[0].document.slides[0].text
+
+
+def test_api_port_is_remembered(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert load_api_port() == 50001
+    save_api_port(1025)
+    assert load_api_port() == 1025
 
 
 def test_regex_replace():

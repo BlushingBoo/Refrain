@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 from pplib.api import ProPresenterApi
 from pplib.edits import EditSpec
 from pplib.library import IndexedSong, LibraryIndex
-from pplib.paths import app_data_dir, default_libraries_dir, default_playlists_dir
+from pplib.paths import app_data_dir, default_libraries_dir, default_playlists_dir, load_api_port, save_api_port
 from pplib.playlist import PlaylistFile, list_playlists
 from pplib.search import Span, find_spans, highlight_html
 
@@ -388,7 +388,7 @@ class MainWindow(QMainWindow):
         side_layout.addWidget(self.playlist_view, 1)
         port_row = QHBoxLayout()
         port_row.addWidget(QLabel("API port"))
-        self.port = QLineEdit("50001")
+        self.port = QLineEdit(str(load_api_port()))
         self.port.setMaximumWidth(80)
         self.port.editingFinished.connect(self.refresh_playlists)
         port_row.addWidget(self.port)
@@ -451,9 +451,12 @@ class MainWindow(QMainWindow):
 
     def refresh_playlists(self) -> None:
         try:
-            port = int(self.port.text().strip() or "50001")
+            port = int(self.port.text().strip() or str(load_api_port()))
         except ValueError:
-            port = 50001
+            port = load_api_port()
+            self.port.setText(str(port))
+        if 1 <= port <= 65535:
+            save_api_port(port)
         self.api = ProPresenterApi(port=port)
         self.playlists = list_playlists(self.playlist_root)
         self.playlist_box.blockSignals(True)

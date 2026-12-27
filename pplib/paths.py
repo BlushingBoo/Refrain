@@ -64,3 +64,37 @@ def app_data_dir() -> Path:
     path = Path(base) / "ProPresenterLibrary"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def load_api_port(default: int = 50001) -> int:
+    path = app_data_dir() / "settings.json"
+    if not path.is_file():
+        return default
+    try:
+        import json
+
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        port = int(payload.get("api_port", default))
+    except (OSError, ValueError, TypeError):
+        return default
+    if 1 <= port <= 65535:
+        return port
+    return default
+
+
+def save_api_port(port: int) -> None:
+    import json
+
+    path = app_data_dir() / "settings.json"
+    payload = {}
+    if path.is_file():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                payload = existing
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+    payload["api_port"] = port
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    temporary.replace(path)

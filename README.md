@@ -47,6 +47,6 @@ The window opens while the library is scanned. Later launches reuse a cache of s
 
 Close ProPresenter before mass corrections, then open it again so it reloads the files. Each changed file is copied to `%LOCALAPPDATA%\ProPresenterLibrary\backups` first.
 
-If ProPresenter is open, turn on the network API in ProPresenter Settings and leave the port at the value shown in those settings. Dragging a song file onto a playlist still works, and ProPresenter may ask to use the existing presentation and media.
+If ProPresenter is open, turn on the network API in ProPresenter Settings and set the API port in Refrain to the same value. Refrain remembers that port the next time it opens. Dragging a song file onto a playlist still works, and ProPresenter may ask to use the existing presentation and media.
 
 This project is not affiliated with Renewed Vision. Keep a backup of the library before the first mass edit.
