@@ -6,8 +6,8 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPainter
+from PySide6.QtCore import QMimeData, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QDrag, QFont, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -119,9 +119,23 @@ def _draw_highlighted(painter: QPainter, rect: QRect, text: str, spans: list[Spa
 class SongList(QListWidget):
     def __init__(self) -> None:
         super().__init__()
-        self.setDragEnabled(False)
+        self.setDragEnabled(True)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setSpacing(4)
+
+    def startDrag(self, _actions) -> None:
+        item = self.currentItem()
+        if item is None:
+            return
+        path = item.data(Qt.UserRole)
+        if not path:
+            return
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
+        mime.setText(str(path))
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.CopyAction)
 
 
 class MassEditDialog(QDialog):
@@ -346,8 +360,8 @@ class MainWindow(QMainWindow):
         side_layout.addWidget(add_button)
         hint = QLabel(
             "Double-click a song to show its file in Explorer. "
-            "Add selected song places the existing library song on the chosen playlist. "
-            "Turn on Network in ProPresenter Settings so this can happen without importing the file again."
+            "Drag a song onto a ProPresenter playlist to add it. "
+            "If ProPresenter asks about files that already exist, choose Use Existing."
         )
         hint.setWordWrap(True)
         hint.setObjectName("muted")
@@ -573,7 +587,8 @@ class MainWindow(QMainWindow):
 
 
 def reveal_in_explorer(path: Path) -> None:
-    subprocess.Popen(["explorer", f"/select,{path}"])
+    target = str(path.resolve())
+    subprocess.Popen(f'explorer /select,"{target}"')
 
 
 def _escape(text: str) -> str:

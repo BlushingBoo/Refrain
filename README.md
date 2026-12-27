@@ -13,7 +13,8 @@ It targets ProPresenter 21.4, which still stores each song as its own file. It a
 - Highlights the matching text in the result list and in the song.
 - Previews mass corrections before writing them. Corrections can trim each line, modernize Romanian `ş`/`ţ` to `ș`/`ț`, tidy `/:` and `:/` repetition marks, or use ordinary find-and-replace and regular expressions.
 - Double-click a song to show its file in Explorer.
-- Adds the existing library song to a playlist with **Add selected song** when ProPresenter Network is on. Dropping the `.pro` file onto ProPresenter imports it again, including its media.
+- Drag a song onto a ProPresenter playlist. If ProPresenter asks about files that already exist, choose Use Existing.
+- **Add selected song** places the library song on the chosen playlist when ProPresenter Network is on.
 
 ## Run from source
 
@@ -42,6 +43,6 @@ The executable is written to `dist\ProPresenterLibrary.exe`.
 
 Close ProPresenter before mass corrections, then open it again so it reloads the files. Each changed file is copied to `%LOCALAPPDATA%\ProPresenterLibrary\backups` first.
 
-If ProPresenter is open, turn on the network API in ProPresenter Settings and leave the port at 50001. Refrain then adds the song already in the library. It does not rewrite playlist files.
+If ProPresenter is open, turn on the network API in ProPresenter Settings and leave the port at the value shown in those settings. Dragging a song file onto a playlist still works, and ProPresenter may ask to use the existing presentation and media.
 
 This project is not affiliated with Renewed Vision. Keep a backup of the library before the first mass edit.

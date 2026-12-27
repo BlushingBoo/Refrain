@@ -93,3 +93,5 @@ def test_add_song_keeps_existing_playlist_items():
     names = [item["id"]["name"] for item in Handler.put_bodies[0]]
     assert names == ["Welcome", "Old Song", "Amazing Grace"]
     assert Handler.put_bodies[0][-1]["presentation_info"]["presentation_uuid"] == "song-uuid"
+    assert Handler.put_bodies[0][-1]["presentation_info"]["arrangement_uuid"] == ""
+    assert Handler.put_bodies[0][1]["presentation_info"]["arrangement_uuid"] == ""

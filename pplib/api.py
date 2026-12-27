@@ -58,6 +58,7 @@ class ProPresenterApi:
                 "presentation_info": {
                     "presentation_uuid": library_uuid,
                     "arrangement_name": "",
+                    "arrangement_uuid": "",
                 },
             }
         )
@@ -69,8 +70,13 @@ class ProPresenterApi:
             if item.get("type") == "presentation":
                 presentation_uuid = ""
                 info = item.get("presentation_info")
-                if isinstance(info, dict):
-                    presentation_uuid = str(info.get("presentation_uuid") or "")
+                if not isinstance(info, dict):
+                    info = {}
+                    item["presentation_info"] = info
+                presentation_uuid = str(info.get("presentation_uuid") or item.get("target_uuid") or "")
+                info["presentation_uuid"] = presentation_uuid
+                info.setdefault("arrangement_name", "")
+                info.setdefault("arrangement_uuid", "")
                 item["target_uuid"] = item.get("target_uuid") or presentation_uuid
             else:
                 item.setdefault("target_uuid", item.get("target_uuid") or "")
