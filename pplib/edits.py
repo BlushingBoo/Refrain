@@ -51,7 +51,7 @@ class PreviewResult:
     error: str = ""
 
 
-def apply_spec(text: str, spec: EditSpec) -> str:
+def apply_spec(text: str, spec: EditSpec, pattern: re.Pattern[str] | None = None) -> str:
     updated = text
     if spec.modern_romanian:
         updated = updated.translate(ROMANIAN_MODERN)
@@ -60,9 +60,9 @@ def apply_spec(text: str, spec: EditSpec) -> str:
         updated = updated.replace("s\u0327", "ș").replace("S\u0327", "Ș")
         updated = updated.replace("t\u0327", "ț").replace("T\u0327", "Ț")
     if spec.find:
-        updated = _replace(updated, spec)
+        updated = _replace(updated, spec, pattern)
     if spec.collapse_spaces:
-        updated = "\n".join(re.sub(r"[^\S\n]{2,}", " ", line) for line in updated.split("\n"))
+        updated = "\n".join(_REPEATED_SPACES.sub(" ", line) for line in updated.split("\n"))
     if spec.trim_lines:
         updated = "\n".join(line.strip(" \t\u00a0\u200b\uFEFF") for line in updated.split("\n"))
     if spec.repeat_brackets:
@@ -77,35 +77,45 @@ _REPEAT_CLOSE = "\u0002"
 _CLOSING = ",.;:!?…"
 _OPENING_QUOTES = "„“«("
 _CLOSING_QUOTES = "”“»)"
+_SPACE_BEFORE_CLOSE = re.compile(rf"[^\S\n]+([{re.escape(_CLOSING + _CLOSING_QUOTES)}])")
+_SPACE_AFTER_OPEN = re.compile(rf"([{re.escape(_OPENING_QUOTES)}])[^\S\n]+")
+_MISSING_SPACE_AFTER = re.compile(
+    rf"([{re.escape(_CLOSING)}])(?=[^\s\d{re.escape(_CLOSING + _CLOSING_QUOTES)}])"
+)
+_MISSING_SPACE_BEFORE_OPEN = re.compile(
+    rf"(?<=[^\s{re.escape(_OPENING_QUOTES)}])([{re.escape(_OPENING_QUOTES)}])"
+)
+_MISSING_SPACE_AFTER_CLOSE_QUOTE = re.compile(
+    rf"([{re.escape(_CLOSING_QUOTES)}])(?=[^\s{re.escape(_CLOSING + _CLOSING_QUOTES)}])"
+)
+_REPEAT_OPEN_SPACES = re.compile(r"/\s*:")
+_REPEAT_CLOSE_SPACES = re.compile(r":\s*/")
+_REPEAT_OPEN_GAP = re.compile(r"/:[^\S\n]+")
+_REPEAT_OPEN_TIGHT = re.compile(r"/:(?=\S)")
+_REPEAT_CLOSE_GAP = re.compile(r"[^\S\n]+:/")
+_REPEAT_CLOSE_TIGHT = re.compile(r"(?<=\S)(?<!/):/")
+_REPEATED_SPACES = re.compile(r"[^\S\n]{2,}")
 
 
 def fix_punctuation(line: str) -> str:
     """Remove stray spaces around punctuation and add a missing space after it."""
     updated = line.replace("/:", _REPEAT_OPEN).replace(":/", _REPEAT_CLOSE)
-    updated = re.sub(rf"[^\S\n]+([{re.escape(_CLOSING + _CLOSING_QUOTES)}])", r"\1", updated)
-    updated = re.sub(rf"([{re.escape(_OPENING_QUOTES)}])[^\S\n]+", r"\1", updated)
-    updated = re.sub(
-        rf"([{re.escape(_CLOSING)}])(?=[^\s\d{re.escape(_CLOSING + _CLOSING_QUOTES)}])",
-        r"\1 ",
-        updated,
-    )
-    updated = re.sub(
-        rf"(?<=[^\s{re.escape(_OPENING_QUOTES)}])([{re.escape(_OPENING_QUOTES)}])",
-        r" \1",
-        updated,
-    )
-    updated = re.sub(rf"([{re.escape(_CLOSING_QUOTES)}])(?=[^\s{re.escape(_CLOSING + _CLOSING_QUOTES)}])", r"\1 ", updated)
+    updated = _SPACE_BEFORE_CLOSE.sub(r"\1", updated)
+    updated = _SPACE_AFTER_OPEN.sub(r"\1", updated)
+    updated = _MISSING_SPACE_AFTER.sub(r"\1 ", updated)
+    updated = _MISSING_SPACE_BEFORE_OPEN.sub(r" \1", updated)
+    updated = _MISSING_SPACE_AFTER_CLOSE_QUOTE.sub(r"\1 ", updated)
     return updated.replace(_REPEAT_OPEN, "/:").replace(_REPEAT_CLOSE, ":/")
 
 
 def fix_repeat_brackets(line: str) -> str:
     """Normalize /: and :/ repeat marks on one lyric line."""
-    updated = re.sub(r"/\s*:", "/:", line)
-    updated = re.sub(r":\s*/", ":/", updated)
-    updated = re.sub(r"/:[^\S\n]+", "/: ", updated)
-    updated = re.sub(r"/:(?=\S)", "/: ", updated)
-    updated = re.sub(r"[^\S\n]+:/", " :/", updated)
-    updated = re.sub(r"(?<=\S)(?<!/):/", " :/", updated)
+    updated = _REPEAT_OPEN_SPACES.sub("/:", line)
+    updated = _REPEAT_CLOSE_SPACES.sub(":/", updated)
+    updated = _REPEAT_OPEN_GAP.sub("/: ", updated)
+    updated = _REPEAT_OPEN_TIGHT.sub("/: ", updated)
+    updated = _REPEAT_CLOSE_GAP.sub(" :/", updated)
+    updated = _REPEAT_CLOSE_TIGHT.sub(" :/", updated)
     return updated
 
 
@@ -121,8 +131,9 @@ def compile_pattern(spec: EditSpec) -> re.Pattern[str] | None:
     return re.compile(source, flags)
 
 
-def _replace(text: str, spec: EditSpec) -> str:
-    pattern = compile_pattern(spec)
+def _replace(text: str, spec: EditSpec, pattern: re.Pattern[str] | None = None) -> str:
+    if pattern is None:
+        pattern = compile_pattern(spec)
     if pattern is None:
         return text
     replacement = spec.replace if spec.regex else spec.replace.replace("\\", "\\\\")

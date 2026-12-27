@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSplitter,
     QStatusBar,
@@ -159,11 +160,44 @@ class ScanWorker(QThread):
         self.finished_index.emit(index)
 
 
+PREVIEW_ROWS = 1500
+
+
+class PreviewWorker(QThread):
+    progress = Signal(int, int)
+    finished_preview = Signal(object)
+
+    def __init__(self, index: LibraryIndex, spec: EditSpec, songs: list[IndexedSong]) -> None:
+        super().__init__()
+        self.index = index
+        self.spec = spec
+        self.songs = songs
+
+    def run(self) -> None:
+        self.finished_preview.emit(self.index.preview(self.spec, self.songs, progress=self.progress.emit))
+
+
+class ApplyWorker(QThread):
+    progress = Signal(int, int)
+    finished_apply = Signal(object)
+
+    def __init__(self, index: LibraryIndex, preview, backup: Path) -> None:
+        super().__init__()
+        self.index = index
+        self.preview = preview
+        self.backup = backup
+
+    def run(self) -> None:
+        self.finished_apply.emit(self.index.apply_preview(self.preview, self.backup, progress=self.progress.emit))
+
+
 class MassEditDialog(QDialog):
     def __init__(self, parent: "MainWindow") -> None:
         super().__init__(parent)
         self.main = parent
         self.preview = None
+        self._worker: QThread | None = None
+        self._backup: Path | None = None
         self.setWindowTitle("Mass corrections")
         self.resize(980, 680)
         layout = QVBoxLayout(self)
@@ -202,6 +236,12 @@ class MassEditDialog(QDialog):
         self.summary = QLabel("Preview the changes before anything is written.")
         self.summary.setObjectName("muted")
         layout.addWidget(self.summary)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(True)
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress.hide()
+        layout.addWidget(self.progress)
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Song", "Group", "Before", "After"])
@@ -230,25 +270,28 @@ class MassEditDialog(QDialog):
         self.scope.currentIndexChanged.connect(self.invalidate_preview)
 
         buttons = QHBoxLayout()
-        preview_button = QPushButton("Preview")
-        preview_button.clicked.connect(self.run_preview)
+        self.preview_button = QPushButton("Preview")
+        self.preview_button.clicked.connect(self.run_preview)
         self.apply_button = QPushButton("Apply changes")
         self.apply_button.setEnabled(False)
         self.apply_button.clicked.connect(self.apply_changes)
-        close_button = QPushButton("Close")
-        close_button.setObjectName("secondary")
-        close_button.clicked.connect(self.reject)
-        buttons.addWidget(preview_button)
+        self.close_button = QPushButton("Close")
+        self.close_button.setObjectName("secondary")
+        self.close_button.clicked.connect(self.reject)
+        buttons.addWidget(self.preview_button)
         buttons.addWidget(self.apply_button)
         buttons.addStretch()
-        buttons.addWidget(close_button)
+        buttons.addWidget(self.close_button)
         layout.addLayout(buttons)
 
     def invalidate_preview(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
         self.preview = None
         self.apply_button.setEnabled(False)
         self.table.setRowCount(0)
         self.summary.setText("Preview the changes before anything is written.")
+        self.progress.hide()
 
     def spec(self) -> EditSpec:
         return EditSpec(
@@ -274,28 +317,53 @@ class MassEditDialog(QDialog):
         return list(self.main.index.songs)
 
     def run_preview(self) -> None:
-        preview = self.main.index.preview(self.spec(), self.scoped_songs())
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self._set_busy(True, "Checking songs...")
+        worker = PreviewWorker(self.main.index, self.spec(), self.scoped_songs())
+        worker.progress.connect(self._show_progress)
+        worker.finished_preview.connect(self._preview_finished)
+        self._worker = worker
+        worker.start()
+
+    def wait_for_work(self) -> None:
+        if self._worker is not None:
+            self._worker.wait()
+            QApplication.processEvents()
+
+    def _preview_finished(self, preview) -> None:
+        self._worker = None
         self.preview = preview
         self.table.setRowCount(0)
         if preview.error:
+            self._set_busy(False)
             self.summary.setText(preview.error)
             self.apply_button.setEnabled(False)
             return
-        self.table.setRowCount(len(preview.changes))
-        for row, change in enumerate(preview.changes):
+        shown = preview.changes[:PREVIEW_ROWS]
+        self.table.setUpdatesEnabled(False)
+        self.table.setRowCount(len(shown))
+        for row, change in enumerate(shown):
             values = [change.song_title, change.group or "—", change.before, change.after]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setFlags(item.flags() ^ Qt.ItemIsEditable)
                 self.table.setItem(row, column, item)
-            self.table.resizeRowToContents(row)
+        self.table.setUpdatesEnabled(True)
+        extra = ""
+        if len(preview.changes) > len(shown):
+            extra = f" Showing the first {len(shown)}."
         self.summary.setText(
-            f"{len(preview.changes)} text boxes in {preview.songs_touched} songs would change. Nothing has been written yet."
+            f"{len(preview.changes)} text boxes in {preview.songs_touched} songs would change. "
+            f"Nothing has been written yet.{extra}"
         )
+        self._set_busy(False)
         self.apply_button.setEnabled(bool(preview.changes))
 
     def apply_changes(self) -> None:
         if self.preview is None or not self.preview.changes:
+            return
+        if self._worker is not None and self._worker.isRunning():
             return
         answer = QMessageBox.question(
             self,
@@ -307,9 +375,19 @@ class MassEditDialog(QDialog):
         if answer != QMessageBox.Yes:
             return
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        backup = app_data_dir() / "backups" / stamp
-        failures = self.main.index.apply_preview(self.preview, backup)
+        self._backup = app_data_dir() / "backups" / stamp
+        self._set_busy(True, "Saving songs...")
+        worker = ApplyWorker(self.main.index, self.preview, self._backup)
+        worker.progress.connect(self._show_progress)
+        worker.finished_apply.connect(self._apply_finished)
+        self._worker = worker
+        worker.start()
+
+    def _apply_finished(self, failures: list[str]) -> None:
+        self._worker = None
+        backup = self._backup
         self.main.reload_library()
+        self._set_busy(False)
         if failures:
             QMessageBox.warning(self, "Some files were not saved", "\n".join(failures))
         else:
@@ -317,6 +395,25 @@ class MassEditDialog(QDialog):
         self.preview = None
         self.apply_button.setEnabled(False)
         self.run_preview()
+
+    def _show_progress(self, done: int, total: int) -> None:
+        self.progress.setRange(0, max(total, 1))
+        self.progress.setValue(done)
+        self.progress.setFormat(f"{done} / {total}")
+
+    def _set_busy(self, busy: bool, message: str = "") -> None:
+        self.preview_button.setEnabled(not busy)
+        self.apply_button.setEnabled(False if busy else bool(self.preview and self.preview.changes and not self.preview.error))
+        self.close_button.setEnabled(not busy)
+        self.progress.setVisible(busy)
+        if busy:
+            self.progress.setRange(0, 0)
+            self.summary.setText(message)
+
+    def reject(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        super().reject()
 
 
 class MainWindow(QMainWindow):

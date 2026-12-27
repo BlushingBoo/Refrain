@@ -67,8 +67,13 @@ def test_pro_edit_preview_and_save(tmp_path: Path):
     assert len(index.songs) == 3
     hits = index.search("mare")
     assert hits[0].title == "Mare Este Dumnezeu"
-    preview = index.preview(EditSpec(trim_lines=True, modern_romanian=True))
+    seen: list[tuple[int, int]] = []
+    preview = index.preview(
+        EditSpec(trim_lines=True, modern_romanian=True),
+        progress=lambda done, total: seen.append((done, total)),
+    )
     assert preview.songs_touched >= 1
+    assert seen[-1] == (len(index.songs), len(index.songs))
     failures = index.apply_preview(preview, tmp_path / "backup")
     assert failures == []
     edited = load_song(root / "Libraries" / "Default" / "Mare Este Dumnezeu.pro")
