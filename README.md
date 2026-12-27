@@ -16,7 +16,7 @@ It targets ProPresenter 21.4, which still stores each song as its own file. It a
 - Previews mass corrections before writing them. Corrections can trim each line, modernize Romanian `ş`/`ţ` to `ș`/`ț`, tidy `/:` and `:/` repetition marks, or use ordinary find-and-replace and regular expressions.
 - Double-click a song to show its file in Explorer.
 - Drag a song onto a ProPresenter playlist. If ProPresenter asks about files that already exist, choose Use Existing.
-- **Add selected song** places the library song on the chosen playlist when ProPresenter Network is on.
+- **Add selected song** places the library song on the chosen playlist while ProPresenter is open and Network is on.
 
 ## Run from source
 

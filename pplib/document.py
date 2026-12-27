@@ -90,6 +90,29 @@ def _library_name(path: Path, library_root: Path | None) -> str:
     return relative.parts[0]
 
 
+def read_selected_arrangement(path: Path) -> tuple[str, str]:
+    """Return the arrangement ProPresenter uses for this song, if the file records one."""
+    if path.suffix.lower() != ".pro" or not path.is_file():
+        return "", ""
+    message = try_parse(path.read_bytes(), verify=False)
+    if message is None:
+        return "", ""
+    selected = uuid_string(message.message(10))
+    arrangements: list[tuple[str, str]] = []
+    for arrangement in message.messages(11):
+        arrangement_uuid = uuid_string(arrangement.message(1))
+        if arrangement_uuid:
+            arrangements.append((arrangement_uuid, arrangement.string(2)))
+    if selected:
+        for arrangement_uuid, name in arrangements:
+            if arrangement_uuid.casefold() == selected.casefold():
+                return arrangement_uuid, name
+        return selected, ""
+    if arrangements:
+        return arrangements[0]
+    return "", ""
+
+
 def _load_pro(path: Path, data: bytes, library: str) -> SongDocument:
     message = try_parse(data, verify=False)
     if message is None:

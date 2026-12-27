@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+from pplib.document import read_selected_arrangement
 
 
 @dataclass
@@ -16,10 +20,11 @@ class ApiPlaylist:
 
 
 class ProPresenterApi:
-    def __init__(self, host: str = "127.0.0.1", port: int = 50001, timeout: float = 2.0) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 50001, timeout: float = 8.0) -> None:
         self.host = host
         self.port = port
         self.timeout = timeout
+        self._song_paths: dict[str, Path] = {}
 
     @property
     def base(self) -> str:
@@ -38,13 +43,27 @@ class ProPresenterApi:
         self._walk_playlists(payload, found)
         return found
 
-    def add_song(self, playlist_id: str, song_uuid: str, song_name: str) -> None:
+    def add_song(
+        self,
+        playlist_id: str,
+        song_uuid: str,
+        song_name: str,
+        song_path: Path | None = None,
+        song_paths: dict[str, Path] | None = None,
+    ) -> None:
+        self._song_paths = {key.casefold(): path for key, path in (song_paths or {}).items()}
         library_uuid = self.find_song_uuid(song_name, song_uuid)
         if not library_uuid:
             raise RuntimeError(
                 f"ProPresenter did not find {song_name} in a loaded library, so the playlist was left unchanged."
             )
-        current = self._get(f"/v1/playlist/{playlist_id}")
+        arrangement_uuid, arrangement_name = self._arrangement_for(library_uuid, song_path)
+        if not arrangement_uuid:
+            raise RuntimeError(
+                f"ProPresenter did not report an arrangement for {song_name}, so the playlist was left unchanged."
+            )
+        playlist_path = _playlist_path(playlist_id)
+        current = self._get(playlist_path)
         items = _playlist_items(current)
         before = [_item_key(item) for item in items]
         items.append(
@@ -57,31 +76,24 @@ class ProPresenterApi:
                 "destination": "presentation",
                 "presentation_info": {
                     "presentation_uuid": library_uuid,
-                    "arrangement_name": "",
-                    "arrangement_uuid": "",
+                    "arrangement_name": arrangement_name,
+                    "arrangement_uuid": arrangement_uuid,
                 },
             }
         )
+        presentations: dict[str, Any] = {}
         for index, item in enumerate(items):
             if isinstance(item.get("id"), dict):
                 item["id"]["index"] = index
             item.setdefault("is_hidden", False)
             item.setdefault("is_pco", False)
             if item.get("type") == "presentation":
-                presentation_uuid = ""
-                info = item.get("presentation_info")
-                if not isinstance(info, dict):
-                    info = {}
-                    item["presentation_info"] = info
-                presentation_uuid = str(info.get("presentation_uuid") or item.get("target_uuid") or "")
-                info["presentation_uuid"] = presentation_uuid
-                info.setdefault("arrangement_name", "")
-                info.setdefault("arrangement_uuid", "")
-                item["target_uuid"] = item.get("target_uuid") or presentation_uuid
+                item_path = song_path if index == len(items) - 1 else self._path_for_item(item)
+                self._prepare_presentation_item(item, presentations, item_path)
             else:
                 item.setdefault("target_uuid", item.get("target_uuid") or "")
-        self._put(f"/v1/playlist/{playlist_id}", items)
-        updated = _playlist_items(self._get(f"/v1/playlist/{playlist_id}"))
+        self._put(playlist_path, items)
+        updated = _playlist_items(self._get(playlist_path))
         after = [_item_key(item) for item in updated]
         if after[: len(before)] != before or len(after) != len(before) + 1:
             raise RuntimeError(
@@ -97,7 +109,7 @@ class ProPresenterApi:
             library_id = _uuid_of(library)
             if not library_id:
                 continue
-            listing = self._get(f"/v1/library/{library_id}")
+            listing = self._get(f"/v1/library/{urllib.parse.quote(library_id, safe='')}")
             for item in _library_nodes(listing):
                 item_uuid = _uuid_of(item)
                 name = ""
@@ -108,6 +120,79 @@ class ProPresenterApi:
                 if not name_match and name.casefold() == wanted_name and item_uuid:
                     name_match = item_uuid
         return name_match
+
+    def _arrangement_for(
+        self,
+        presentation_uuid: str,
+        song_path: Path | None,
+        wanted_name: str = "",
+        presentations: dict[str, Any] | None = None,
+    ) -> tuple[str, str]:
+        payload = None
+        if presentations is not None and presentation_uuid in presentations:
+            payload = presentations[presentation_uuid]
+        else:
+            try:
+                payload = self._get(f"/v1/presentation/{urllib.parse.quote(presentation_uuid, safe='')}")
+            except OSError:
+                payload = None
+            if presentations is not None:
+                presentations[presentation_uuid] = payload
+        arrangement_uuid, arrangement_name = _arrangement_from_presentation(payload, wanted_name)
+        if arrangement_uuid:
+            return arrangement_uuid, arrangement_name or wanted_name
+        path = song_path or self._song_paths.get(presentation_uuid.casefold())
+        if path is not None:
+            file_uuid, file_name = read_selected_arrangement(path)
+            if file_uuid:
+                return file_uuid, file_name or wanted_name
+        return "", wanted_name
+
+    def _path_for_item(self, item: dict[str, Any]) -> Path | None:
+        info = item.get("presentation_info")
+        presentation_uuid = ""
+        if isinstance(info, dict):
+            presentation_uuid = str(info.get("presentation_uuid") or "")
+        presentation_uuid = presentation_uuid or str(item.get("target_uuid") or "")
+        if presentation_uuid:
+            found = self._song_paths.get(presentation_uuid.casefold())
+            if found is not None:
+                return found
+        return None
+
+    def _prepare_presentation_item(
+        self,
+        item: dict[str, Any],
+        presentations: dict[str, Any],
+        song_path: Path | None,
+    ) -> None:
+        info = item.get("presentation_info")
+        if not isinstance(info, dict):
+            info = {}
+            item["presentation_info"] = info
+        presentation_uuid = str(info.get("presentation_uuid") or item.get("target_uuid") or "")
+        info["presentation_uuid"] = presentation_uuid
+        item["target_uuid"] = item.get("target_uuid") or presentation_uuid
+        arrangement_uuid = str(info.get("arrangement_uuid") or "")
+        arrangement_name = str(info.get("arrangement_name") or "")
+        if not arrangement_uuid and presentation_uuid:
+            arrangement_uuid, resolved_name = self._arrangement_for(
+                presentation_uuid,
+                song_path,
+                arrangement_name,
+                presentations,
+            )
+            arrangement_name = arrangement_name or resolved_name
+        if not arrangement_uuid:
+            name = ""
+            if isinstance(item.get("id"), dict):
+                name = str(item["id"].get("name") or "")
+            raise RuntimeError(
+                f"ProPresenter did not report an arrangement for {name or 'a playlist song'}, "
+                "so the playlist was left unchanged."
+            )
+        info["arrangement_uuid"] = arrangement_uuid
+        info["arrangement_name"] = arrangement_name
 
     def _walk_playlists(self, payload: Any, found: list[ApiPlaylist]) -> None:
         for item in _playlist_nodes(payload):
@@ -152,6 +237,41 @@ class ProPresenterApi:
         if not raw:
             return {}
         return json.loads(raw.decode("utf-8"))
+
+
+def _playlist_path(playlist_id: str) -> str:
+    return "/v1/playlist/" + urllib.parse.quote(playlist_id, safe="")
+
+
+def _arrangement_from_presentation(payload: Any, wanted_name: str = "") -> tuple[str, str]:
+    if not isinstance(payload, dict):
+        return "", ""
+    presentation = payload.get("presentation") if isinstance(payload.get("presentation"), dict) else payload
+    arrangements: list[tuple[str, str]] = []
+    for item in presentation.get("arrangements") or []:
+        if not isinstance(item, dict):
+            continue
+        ident = item.get("id") if isinstance(item.get("id"), dict) else item
+        arrangement_uuid = str(ident.get("uuid") or item.get("uuid") or "")
+        name = str(ident.get("name") or item.get("name") or "")
+        if arrangement_uuid:
+            arrangements.append((arrangement_uuid, name))
+    if wanted_name:
+        for arrangement_uuid, name in arrangements:
+            if name.casefold() == wanted_name.casefold():
+                return arrangement_uuid, name
+    current = presentation.get("current_arrangement") or presentation.get("selected_arrangement") or ""
+    if isinstance(current, dict):
+        current = current.get("uuid") or ""
+    current = str(current or "")
+    if current:
+        for arrangement_uuid, name in arrangements:
+            if arrangement_uuid.casefold() == current.casefold():
+                return arrangement_uuid, name
+        return current, wanted_name
+    if arrangements and not wanted_name:
+        return arrangements[0]
+    return "", wanted_name
 
 
 def _playlist_items(payload: Any) -> list[dict[str, Any]]:
