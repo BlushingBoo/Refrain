@@ -170,3 +170,33 @@ def test_add_song_reads_arrangement_from_the_song_file(tmp_path: Path):
         Handler.presentations = saved
     assert Handler.put_bodies[0][-1]["presentation_info"]["arrangement_uuid"] == MASTER_ARRANGEMENT_UUID
     assert Handler.put_bodies[0][0]["presentation_info"]["arrangement_uuid"] == "old-master"
+
+
+def test_add_song_refuses_a_song_already_on_the_playlist():
+    Handler.items = [
+        {
+            "id": {"uuid": "song-uuid", "name": "Amazing Grace", "index": 0},
+            "type": "presentation",
+            "is_hidden": False,
+            "is_pco": False,
+            "target_uuid": "song-uuid",
+            "presentation_info": {
+                "presentation_uuid": "song-uuid",
+                "arrangement_name": "Master",
+                "arrangement_uuid": "song-arrangement",
+            },
+        }
+    ]
+    Handler.put_bodies = []
+    Handler.require_arrangement = True
+    server = _serve()
+    try:
+        api = ProPresenterApi(port=server.server_address[1])
+        try:
+            api.add_song("sunday", "song-uuid", "Amazing Grace")
+            raise AssertionError("duplicate song was added")
+        except RuntimeError as exc:
+            assert "already on that playlist" in str(exc)
+    finally:
+        server.shutdown()
+    assert Handler.put_bodies == []
