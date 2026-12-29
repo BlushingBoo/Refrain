@@ -191,6 +191,68 @@ def text_to_rtf(text: str, template: str | bytes | None = None) -> bytes:
     return (preamble + body + "}").encode("ascii")
 
 
+def _first_lyric_index(raw: str) -> int:
+    """Return the raw index where visible slide text begins."""
+    i = 0
+    n = len(raw)
+    skip_depth = 0
+    while i < n:
+        ch = raw[i]
+        if ch == "{":
+            if skip_depth:
+                skip_depth += 1
+            i += 1
+            continue
+        if ch == "}":
+            if skip_depth:
+                skip_depth -= 1
+            i += 1
+            continue
+        if ch == "\\":
+            start = i
+            i += 1
+            if i >= n:
+                break
+            nxt = raw[i]
+            if nxt in "{}\\'":
+                if not skip_depth:
+                    return start
+                i += 3 if nxt == "'" else 2
+                continue
+            if nxt in "\r\n":
+                i += 1
+                continue
+            if nxt == "*":
+                i += 1
+                skip_depth = max(skip_depth, 1)
+                continue
+            while i < n and raw[i].isalpha():
+                i += 1
+            word = raw[start + 1 : i]
+            if i < n and raw[i] == "-":
+                i += 1
+            while i < n and raw[i].isdigit():
+                i += 1
+            if i < n and raw[i] == " ":
+                i += 1
+            if word in _DESTINATIONS or word == "upr" or word == "*":
+                skip_depth = max(skip_depth, 1)
+                continue
+            if skip_depth:
+                continue
+            if word in {"u", "par", "line", "sect", "tab", "emdash", "endash", "lquote", "rquote", "ldblquote", "rdblquote", "bullet"}:
+                return start
+            continue
+        if ch in "\r\n":
+            i += 1
+            continue
+        if skip_depth:
+            i += 1
+            continue
+        return i
+    return n
+
+
 def _preamble(template: str | bytes | None) -> str:
     default = (
         "{\\rtf1\\ansi\\ansicpg1252\\deff0"
@@ -203,16 +265,10 @@ def _preamble(template: str | bytes | None) -> str:
     raw = template.decode("latin-1") if isinstance(template, bytes) else template
     if not raw.startswith("{\\rtf"):
         return default
-    # Keep everything through the last paragraph/character formatting control
-    # before the first visible lyric character.
-    match = re.search(r"\\(?:pard|plain)(?:\\[a-z]+-?\d* ?)*", raw)
-    if not match:
+    # Stop before the first lyric character. \u escapes are lyric text, not formatting.
+    end = _first_lyric_index(raw)
+    if end <= 0 or end >= len(raw):
         return default
-    # Extend through following formatting controls so size and alignment survive.
-    end = match.end()
-    tail = re.match(r"(?:\\[a-zA-Z]+-?\d* ?)*", raw[end:])
-    if tail:
-        end += tail.end()
     preamble = raw[:end]
     if not preamble.endswith(" "):
         preamble += " "

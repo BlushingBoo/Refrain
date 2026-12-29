@@ -35,6 +35,20 @@ def test_leading_stars_written_by_an_earlier_save_are_removed():
     assert rtf_to_text(twice) == "Voi canta bunatatea Ta,"
 
 
+def test_diacritic_rewrite_replaces_a_leading_rtf_escape():
+    from pplib.edits import EditSpec, apply_spec
+
+    raw = r"{\rtf0\ansi\uc1\pard\qc\f0\fs200 \u351?i mul\u355?umire, Doamne}"
+    text = rtf_to_text(raw)
+    fixed = apply_spec(text, EditSpec(modern_romanian=True))
+    rewritten = text_to_rtf(fixed, raw)
+    assert rtf_to_text(rewritten) == "și mulțumire, Doamne"
+    assert rewritten.count(b"\\u351") == 0
+    damaged = r"{\rtf0\ansi\uc1\pard\qc\f0\fs200 \u351 \u537?i mul\u539?umire, Doamne}"
+    repaired = text_to_rtf(apply_spec(rtf_to_text(damaged), EditSpec(modern_romanian=True)), damaged)
+    assert rtf_to_text(repaired) == "și mulțumire, Doamne"
+
+
 def test_rtf_round_trip_romanian():
     text = "Şi ţara\nDomnului"
     rtf = text_to_rtf(text)
