@@ -8,12 +8,12 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pplib.document import SONG_SUFFIXES, SlideText, SongDocument, load_song, save_song
+from pplib.document import SONG_SUFFIXES, SlideText, SongDocument, load_song, save_song, stored_slide_texts
 from pplib.edits import EditSpec, PreviewResult, SlideChange, apply_spec, compile_pattern, spec_error
 from pplib.paths import app_data_dir
 from pplib.search import PreparedText, SearchHit, prepare_text, search_prepared
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 
 @dataclass
@@ -118,9 +118,11 @@ class LibraryIndex:
         touched: set[str] = set()
         total = len(targets)
         for done, song in enumerate(targets, start=1):
+            stored = stored_slide_texts(song.document)
             for index, slide in enumerate(song.document.slides):
                 after = apply_spec(slide.text, spec, pattern)
-                if after == slide.text:
+                damaged = index < len(stored) and stored[index] != slide.text
+                if after == slide.text and not damaged:
                     continue
                 changes.append(
                     SlideChange(

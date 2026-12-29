@@ -11,6 +11,30 @@ from pplib.search import find_spans, search_song
 from pplib.wire import parse_message, serialize_message
 
 
+PROPRESENTER_RTF = (
+    r"{\rtf0\ansi\ansicpg1252{\fonttbl\f0\fnil ArialMT;}"
+    r"{\colortbl\red255\green255\blue255;}"
+    r"{\*\expandedcolortbl\csgenericrgb\c100000\c100000\c100000\c100000;}"
+    r"{\*\listtable}{\*\listoverridetable}"
+    r"\uc1\pard\qc\f0\fs200\nosupersub "
+)
+
+
+def test_propresenter_rtf_does_not_turn_destinations_into_stars():
+    raw = PROPRESENTER_RTF + "Voi canta bunatatea Ta,}"
+    assert rtf_to_text(raw) == "Voi canta bunatatea Ta,"
+    rewritten = text_to_rtf(rtf_to_text(raw), raw)
+    assert rtf_to_text(rewritten) == "Voi canta bunatatea Ta,"
+    assert b"***" not in rewritten
+
+
+def test_leading_stars_written_by_an_earlier_save_are_removed():
+    raw = PROPRESENTER_RTF + "***Voi canta bunatatea Ta,}"
+    assert rtf_to_text(raw) == "Voi canta bunatatea Ta,"
+    twice = PROPRESENTER_RTF + "******Voi canta bunatatea Ta,}"
+    assert rtf_to_text(twice) == "Voi canta bunatatea Ta,"
+
+
 def test_rtf_round_trip_romanian():
     text = "Şi ţara\nDomnului"
     rtf = text_to_rtf(text)

@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from pplib.api import ProPresenterApi
-from pplib.edits import EditSpec
+from pplib.edits import EditSpec, PreviewResult
 from pplib.library import IndexedSong, LibraryIndex
 from pplib.paths import (
     app_data_dir,
@@ -174,7 +174,11 @@ class PreviewWorker(QThread):
         self.songs = songs
 
     def run(self) -> None:
-        self.finished_preview.emit(self.index.preview(self.spec, self.songs, progress=self.progress.emit))
+        try:
+            preview = self.index.preview(self.spec, self.songs, progress=self.progress.emit)
+        except Exception as exc:
+            preview = PreviewResult(error=f"Preview stopped: {exc}")
+        self.finished_preview.emit(preview)
 
 
 class ApplyWorker(QThread):
@@ -188,7 +192,11 @@ class ApplyWorker(QThread):
         self.backup = backup
 
     def run(self) -> None:
-        self.finished_apply.emit(self.index.apply_preview(self.preview, self.backup, progress=self.progress.emit))
+        try:
+            failures = self.index.apply_preview(self.preview, self.backup, progress=self.progress.emit)
+        except Exception as exc:
+            failures = [f"Save stopped: {exc}"]
+        self.finished_apply.emit(failures)
 
 
 class MassEditDialog(QDialog):
