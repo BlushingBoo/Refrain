@@ -200,3 +200,54 @@ def test_add_song_refuses_a_song_already_on_the_playlist():
     finally:
         server.shutdown()
     assert Handler.put_bodies == []
+
+
+def test_add_song_sends_library_ids_for_songs_already_on_the_playlist():
+    """ProPresenter reads back entry ids, but only accepts library presentation ids."""
+
+    class StrictHandler(Handler):
+        def do_PUT(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            for item in body:
+                if item["type"] == "presentation" and item["id"]["uuid"] not in Handler.presentations:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            Handler.put_bodies.append(body)
+            Handler.items = [
+                {**item, "id": {**item["id"], "uuid": f"new-entry-{index}"}} for index, item in enumerate(body)
+            ]
+            self._send({})
+
+    Handler.items = [
+        {
+            "id": {"uuid": "header-entry", "name": "Welcome", "index": 0},
+            "type": "header",
+            "is_hidden": False,
+            "is_pco": False,
+        },
+        {
+            "id": {"uuid": "playlist-entry", "name": "Old Song", "index": 1},
+            "type": "presentation",
+            "is_hidden": False,
+            "is_pco": False,
+            "target_uuid": "old-song",
+            "presentation_info": {
+                "presentation_uuid": "old-song",
+                "arrangement_name": "Chorus Only",
+                "arrangement_uuid": "old-chorus",
+            },
+        },
+    ]
+    Handler.put_bodies = []
+    server = HTTPServer(("127.0.0.1", 0), StrictHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        ProPresenterApi(port=server.server_address[1]).add_song("sunday", "song-uuid", "Amazing Grace")
+    finally:
+        server.shutdown()
+    sent = Handler.put_bodies[0]
+    assert [item["id"]["uuid"] for item in sent] == ["header-entry", "old-song", "song-uuid"]
+    assert sent[1]["presentation_info"]["arrangement_uuid"] == "old-chorus"

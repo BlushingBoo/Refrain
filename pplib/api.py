@@ -286,11 +286,21 @@ def _playlist_has_presentation(items: list[dict[str, Any]], presentation_uuid: s
     return False
 
 
+def _presentation_uuid(item: dict[str, Any]) -> str:
+    info = item.get("presentation_info") if isinstance(item.get("presentation_info"), dict) else {}
+    return str(info.get("presentation_uuid") or item.get("target_uuid") or "")
+
+
 def _playlist_put_item(item: dict[str, Any], index: int) -> dict[str, Any]:
     ident = item.get("id") if isinstance(item.get("id"), dict) else {}
+    item_uuid = str(ident.get("uuid") or "")
+    if item.get("type") == "presentation":
+        # A playlist read gives the playlist entry's own id here, but an update looks the
+        # presentation up by this id and answers 404 when it is not a library presentation.
+        item_uuid = _presentation_uuid(item) or item_uuid
     cleaned = {
         "id": {
-            "uuid": str(ident.get("uuid") or ""),
+            "uuid": item_uuid,
             "name": str(ident.get("name") or ""),
             "index": index,
         },
@@ -358,7 +368,9 @@ def _playlist_items(payload: Any) -> list[dict[str, Any]]:
 
 def _item_key(item: dict[str, Any]) -> tuple[str, str, str]:
     ident = item.get("id") if isinstance(item.get("id"), dict) else {}
-    return (str(item.get("type") or ""), str(ident.get("uuid") or ""), str(ident.get("name") or ""))
+    # ProPresenter may give entries new ids after an update, so compare what each entry points to.
+    target = _presentation_uuid(item).casefold() if item.get("type") == "presentation" else ""
+    return (str(item.get("type") or ""), target, str(ident.get("name") or ""))
 
 
 def _playlist_nodes(payload: Any) -> list[Any]:
