@@ -43,6 +43,16 @@ class ProPresenterApi:
         self._walk_playlists(payload, found)
         return found
 
+    def playlist_item_names(self, playlist_id: str) -> list[str]:
+        payload = self._get(_playlist_path(playlist_id))
+        names: list[str] = []
+        for item in _playlist_items(payload):
+            ident = item.get("id") if isinstance(item.get("id"), dict) else {}
+            name = str(ident.get("name") or "").strip()
+            if name:
+                names.append(name)
+        return names
+
     def add_song(
         self,
         playlist_id: str,

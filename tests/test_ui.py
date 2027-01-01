@@ -5,8 +5,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from pplib.playlist import append_song
 from pplib.sample import write_pro, write_sample_library
 from pplib.ui_main import MainWindow, MassEditDialog
+from tests.test_api import Handler, _serve
 
 
 def test_window_search_and_preview(tmp_path: Path):
@@ -20,7 +22,11 @@ def test_window_search_and_preview(tmp_path: Path):
     assert window.results.count() == 1
     assert "Mare" in window.viewer.toPlainText()
     assert window.title_weight.value() == 70
-    assert window.playlist_box.count() == 0
+    window.port.setText("1")
+    window.refresh_playlists()
+    assert window.playlist_box.count() == 1
+    assert window.playlist_box.currentText() == "Duminică"
+    assert window.playlist_view.item(0).text() == "This playlist is empty."
     assert window.windowTitle() == "Refrain"
     dialog = MassEditDialog(window)
     assert dialog.punctuation.text().startswith("Fix punctuation spacing")
@@ -82,3 +88,55 @@ def test_title_priority_slider_reorders_results(tmp_path: Path):
     window.title_weight.setValue(70)
     window.close()
     del app
+
+
+def test_playlist_list_shows_songs_from_the_playlist_file(tmp_path: Path):
+    write_sample_library(tmp_path)
+    song = tmp_path / "Libraries" / "Default" / "Mare Este Dumnezeu.pro"
+    append_song(tmp_path / "Playlists" / "Duminică", song, "Mare Este Dumnezeu")
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(tmp_path / "Libraries", tmp_path / "Playlists")
+    window.wait_for_scan()
+    window.port.setText("1")
+    window.refresh_playlists()
+    assert window.playlist_box.currentText() == "Duminică"
+    assert [window.playlist_view.item(index).text() for index in range(window.playlist_view.count())] == [
+        "Mare Este Dumnezeu"
+    ]
+    window.close()
+    del app
+
+
+def test_playlist_list_shows_songs_from_propresenter(tmp_path: Path):
+    write_sample_library(tmp_path)
+    Handler.items = [
+        {
+            "id": {"uuid": "item-1", "name": "Welcome", "index": 0},
+            "type": "header",
+            "is_hidden": False,
+            "is_pco": False,
+        },
+        {
+            "id": {"uuid": "item-2", "name": "Old Song", "index": 1},
+            "type": "presentation",
+            "is_hidden": False,
+            "is_pco": False,
+            "presentation_info": {"presentation_uuid": "old-song", "arrangement_name": "Chorus Only"},
+        },
+    ]
+    server = _serve()
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(tmp_path / "Libraries", tmp_path / "Playlists")
+    window.wait_for_scan()
+    try:
+        window.port.setText(str(server.server_address[1]))
+        window.refresh_playlists()
+        assert window.playlist_box.currentText() == "Sunday"
+        assert [window.playlist_view.item(index).text() for index in range(window.playlist_view.count())] == [
+            "Welcome",
+            "Old Song",
+        ]
+    finally:
+        server.shutdown()
+        window.close()
+        del app
