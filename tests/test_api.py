@@ -105,6 +105,30 @@ def _serve():
     return server
 
 
+def test_playlist_item_names_lists_the_songs_already_there():
+    Handler.items = [
+        {
+            "id": {"uuid": "item-1", "name": "Welcome", "index": 0},
+            "type": "header",
+            "is_hidden": False,
+            "is_pco": False,
+        },
+        {
+            "id": {"uuid": "item-2", "name": "Old Song", "index": 1},
+            "type": "presentation",
+            "is_hidden": False,
+            "is_pco": False,
+            "presentation_info": {"presentation_uuid": "old-song", "arrangement_name": "Chorus Only"},
+        },
+    ]
+    server = _serve()
+    try:
+        api = ProPresenterApi(port=server.server_address[1])
+        assert api.playlist_item_names("sunday") == ["Welcome", "Old Song"]
+    finally:
+        server.shutdown()
+
+
 def test_add_song_keeps_existing_playlist_items():
     Handler.items = [
         {

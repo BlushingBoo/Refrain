@@ -629,6 +629,7 @@ class MainWindow(QMainWindow):
             save_api_port(port)
         self.api = ProPresenterApi(port=port)
         self.playlists = list_playlists(self.playlist_root)
+        previous = self.playlist_box.currentData()
         self.playlist_box.blockSignals(True)
         self.playlist_box.clear()
         if self.api.available():
@@ -640,6 +641,14 @@ class MainWindow(QMainWindow):
                 "ProPresenter network API is off. Turn on Network in ProPresenter Settings to add a song "
                 "without importing the file again. Double-click still shows the song file in Explorer."
             )
+            for playlist in self.playlists:
+                if playlist.kind == "presentation":
+                    self.playlist_box.addItem(playlist.name, ("file", str(playlist.path), playlist.name))
+        if previous:
+            for index in range(self.playlist_box.count()):
+                if self.playlist_box.itemData(index) == previous:
+                    self.playlist_box.setCurrentIndex(index)
+                    break
         self.playlist_box.blockSignals(False)
         self.show_playlist()
 
@@ -726,11 +735,22 @@ class MainWindow(QMainWindow):
         if kind == "file":
             for playlist in self.playlists:
                 if str(playlist.path) == ident:
-                    for entry in playlist.entries:
-                        self.playlist_view.addItem(entry.name)
+                    self._show_playlist_names([entry.name for entry in playlist.entries])
                     return
-        else:
-            self.playlist_view.addItem("Use Add selected song to place a library song on this playlist.")
+            return
+        try:
+            names = self.api.playlist_item_names(ident)
+        except OSError:
+            self.playlist_view.addItem("The playlist could not be read.")
+            return
+        self._show_playlist_names(names)
+
+    def _show_playlist_names(self, names: list[str]) -> None:
+        if not names:
+            self.playlist_view.addItem("This playlist is empty.")
+            return
+        for name in names:
+            self.playlist_view.addItem(name)
 
     def reveal_selected(self) -> None:
         song = self.selected_song()

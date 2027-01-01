@@ -18,6 +18,7 @@ It targets ProPresenter 21.4, which still stores each song as its own file. It a
 - Double-click a song to show its file in Explorer.
 - Drag a song onto a ProPresenter playlist. If ProPresenter asks about files that already exist, choose Use Existing.
 - **Add selected song** places the library song on the chosen playlist while ProPresenter is open and Network is on.
+- The playlist list shows the songs already on the selected playlist.
 
 ## Run from source
 
