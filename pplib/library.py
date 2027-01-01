@@ -11,7 +11,7 @@ from pathlib import Path
 from pplib.document import SONG_SUFFIXES, SlideText, SongDocument, load_song, save_song, stored_slide_texts
 from pplib.edits import EditSpec, PreviewResult, SlideChange, apply_spec, compile_pattern, spec_error
 from pplib.paths import app_data_dir
-from pplib.search import PreparedText, SearchHit, prepare_text, search_prepared
+from pplib.search import DEFAULT_TITLE_WEIGHT, PreparedText, SearchHit, prepare_text, search_prepared
 
 CACHE_VERSION = 2
 
@@ -85,14 +85,14 @@ class LibraryIndex:
                 progress(index, total)
         _write_cache(self.root, fresh)
 
-    def search(self, query: str) -> list[IndexedSong]:
+    def search(self, query: str, title_weight: int = DEFAULT_TITLE_WEIGHT) -> list[IndexedSong]:
         query = query.strip()
         if not query:
             return list(self.songs)
         hits: list[IndexedSong] = []
         for song in self.songs:
             song.prepare()
-            hit = search_prepared(song.title_text, song.lyric_text, query)
+            hit = search_prepared(song.title_text, song.lyric_text, query, title_weight)
             if hit is None:
                 continue
             hits.append(

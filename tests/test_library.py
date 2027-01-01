@@ -62,6 +62,27 @@ def test_protobuf_round_trip_keeps_unknown_bytes(tmp_path: Path):
     assert serialize_message(parse_message(original)) == original
 
 
+def test_title_weight_can_reorder_search_results(tmp_path: Path):
+    from pplib.sample import write_pro
+
+    root = tmp_path / "Libraries" / "Default"
+    write_pro(root / "Mare.pro", "Mare Este Dumnezeu", [("Vers 1", "Alt text")])
+    write_pro(
+        root / "Cantec.pro",
+        "Cantec",
+        [("Vers 1", "mare mare mare mare mare mare mare mare")],
+        "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    )
+    index = LibraryIndex(tmp_path / "Libraries")
+    index.scan()
+    title_first = [song.title for song in index.search("mare", 100)]
+    lyric_first = [song.title for song in index.search("mare", 0)]
+    default_order = [song.title for song in index.search("mare")]
+    assert title_first[0] == "Mare Este Dumnezeu"
+    assert lyric_first[0] == "Cantec"
+    assert default_order[0] == "Mare Este Dumnezeu"
+
+
 def test_search_ignores_diacritics_and_symbols():
     hit = search_song("Mare Este Dumnezeu", "Ma-re este\nDomnul!", "mare este")
     assert hit is not None

@@ -172,11 +172,19 @@ def tokens(query: str) -> list[str]:
     return parts
 
 
-def search_song(title: str, lyrics: str, query: str) -> SearchHit | None:
-    return search_prepared(prepare_text(title), prepare_text(lyrics), query)
+DEFAULT_TITLE_WEIGHT = 70
 
 
-def search_prepared(title: PreparedText, lyrics: PreparedText, query: str) -> SearchHit | None:
+def search_song(title: str, lyrics: str, query: str, title_weight: int = DEFAULT_TITLE_WEIGHT) -> SearchHit | None:
+    return search_prepared(prepare_text(title), prepare_text(lyrics), query, title_weight)
+
+
+def search_prepared(
+    title: PreparedText,
+    lyrics: PreparedText,
+    query: str,
+    title_weight: int = DEFAULT_TITLE_WEIGHT,
+) -> SearchHit | None:
     query = query.strip()
     if not query:
         return SearchHit(0, [], [], _snippet(lyrics.text, []), [])
@@ -206,22 +214,74 @@ def search_prepared(title: PreparedText, lyrics: PreparedText, query: str) -> Se
             lyric_spans.extend(find_prepared(lyrics, token, limit=8))
         title_spans = _merge_spans(title_spans)
         lyric_spans = _merge_spans(lyric_spans)
+    elif query_tokens and not title_spans:
+        for token in query_tokens:
+            if token in title.compact:
+                title_spans.extend(find_prepared(title, token))
+        title_spans = _merge_spans(title_spans)
 
     if not title_spans and not lyric_spans:
         return None
 
-    score = 0
-    if title.compact == compact_needle:
-        score += 1000
-    elif title_spans:
-        score += 400
-    if lyric_spans:
-        score += 120
-    score += token_hits * 10
-    score += min(len(lyric_spans), 8)
+    score = _rank_score(
+        title,
+        lyrics,
+        folded_needle,
+        compact_needle,
+        query_tokens,
+        title_hit,
+        lyric_hit,
+        lyric_spans,
+        title_weight,
+    )
 
     snippet, snippet_spans = _snippet_with_spans(lyrics.text, lyric_spans)
     return SearchHit(score, title_spans, lyric_spans, snippet, snippet_spans)
+
+
+def _rank_score(
+    title: PreparedText,
+    lyrics: PreparedText,
+    folded_needle: str,
+    compact_needle: str,
+    query_tokens: list[str],
+    title_hit: bool,
+    lyric_hit: bool,
+    lyric_spans: list[Span],
+    title_weight: int,
+) -> int:
+    title_tokens = sum(1 for token in query_tokens if token in title.compact)
+    lyric_tokens = sum(1 for token in query_tokens if token in lyrics.compact)
+    title_points = 0.0
+    if compact_needle and title.compact == compact_needle:
+        title_points = 100
+    elif title_hit:
+        title_points = 62
+        if _starts_with(title, folded_needle, compact_needle):
+            title_points += 12
+    elif query_tokens and title_tokens:
+        title_points = 18 * title_tokens / len(query_tokens)
+        if title.compact.startswith(query_tokens[0]):
+            title_points += 6
+
+    lyric_points = 0.0
+    if lyric_hit:
+        lyric_points = 36 + min(len(lyric_spans), 8)
+    elif query_tokens and lyric_tokens:
+        lyric_points = 10 * lyric_tokens / len(query_tokens)
+
+    weight = max(0, min(100, int(title_weight))) / 100
+    title_factor = 0.35 + weight * 1.3
+    lyric_factor = 1.25 - weight * 0.7
+    return int(round(title_points * title_factor * 10 + lyric_points * lyric_factor * 10))
+
+
+def _starts_with(haystack: PreparedText, folded_needle: str, compact_needle: str) -> bool:
+    if folded_needle and haystack.folded.startswith(folded_needle):
+        return True
+    if compact_needle and haystack.compact.startswith(compact_needle):
+        return True
+    return False
 
 
 def _snippet(lyrics: str, spans: list[Span], radius: int = 70) -> str:

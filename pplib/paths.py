@@ -129,15 +129,10 @@ def _port_from_preferences(path: Path) -> int | None:
 
 
 def load_api_port(default: int = 50001) -> int:
-    path = app_data_dir() / "settings.json"
-    if not path.is_file():
-        return default
+    payload = _read_settings()
     try:
-        import json
-
-        payload = json.loads(path.read_text(encoding="utf-8"))
         port = int(payload.get("api_port", default))
-    except (OSError, ValueError, TypeError):
+    except (TypeError, ValueError):
         return default
     if 1 <= port <= 65535:
         return port
@@ -145,18 +140,45 @@ def load_api_port(default: int = 50001) -> int:
 
 
 def save_api_port(port: int) -> None:
+    payload = _read_settings()
+    payload["api_port"] = port
+    _write_settings(payload)
+
+
+def load_title_weight(default: int = 70) -> int:
+    payload = _read_settings()
+    try:
+        weight = int(payload.get("title_weight", default))
+    except (TypeError, ValueError):
+        return default
+    if 0 <= weight <= 100:
+        return weight
+    return default
+
+
+def save_title_weight(weight: int) -> None:
+    payload = _read_settings()
+    payload["title_weight"] = max(0, min(100, int(weight)))
+    _write_settings(payload)
+
+
+def _read_settings() -> dict:
     import json
 
     path = app_data_dir() / "settings.json"
-    payload = {}
-    if path.is_file():
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(existing, dict):
-                payload = existing
-        except (OSError, json.JSONDecodeError):
-            payload = {}
-    payload["api_port"] = port
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_settings(payload: dict) -> None:
+    import json
+
+    path = app_data_dir() / "settings.json"
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     temporary.replace(path)
