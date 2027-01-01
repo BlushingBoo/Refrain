@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSlider,
     QSplitter,
     QStatusBar,
     QStyledItemDelegate,
@@ -45,11 +46,13 @@ from pplib.paths import (
     default_libraries_dir,
     default_playlists_dir,
     load_api_port,
+    load_title_weight,
     read_propresenter_api_port,
     save_api_port,
+    save_title_weight,
 )
 from pplib.playlist import PlaylistFile, list_playlists
-from pplib.search import Span, find_spans, highlight_html
+from pplib.search import DEFAULT_TITLE_WEIGHT, Span, find_spans, highlight_html
 
 STYLE = """
 QMainWindow, QDialog, QWidget { background: #1c1f24; color: #e8eaed; font-size: 14px; }
@@ -62,6 +65,9 @@ QPushButton#secondary { background: #343b46; }
 QLabel#muted { color: #9aa3ad; }
 QHeaderView::section { background: #262b33; color: #e8eaed; padding: 6px; border: 0; }
 QStatusBar { background: #15181d; color: #c5ccd4; }
+QSlider::groove:horizontal { height: 6px; background: #3a414c; border-radius: 3px; }
+QSlider::handle:horizontal { width: 16px; margin: -6px 0; background: #2d6cdf; border-radius: 8px; }
+QSlider::sub-page:horizontal { background: #2d6cdf; border-radius: 3px; }
 .hit, span.hit { background: #f0c14b; color: #1c1f24; }
 """
 
@@ -473,6 +479,27 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(self._schedule_search)
         layout.addWidget(self.search)
 
+        weight_row = QHBoxLayout()
+        weight_row.addWidget(QLabel("Title priority"))
+        lyrics_label = QLabel("Lyrics")
+        lyrics_label.setObjectName("muted")
+        titles_label = QLabel("Titles")
+        titles_label.setObjectName("muted")
+        self.title_weight = QSlider(Qt.Horizontal)
+        self.title_weight.setRange(0, 100)
+        self.title_weight.setValue(load_title_weight(DEFAULT_TITLE_WEIGHT))
+        self.title_weight.setToolTip("Raise this to put songs whose titles match the search above songs that match only in the lyrics.")
+        self.title_weight.valueChanged.connect(self._title_weight_changed)
+        self.title_weight_label = QLabel()
+        self.title_weight_label.setObjectName("muted")
+        self.title_weight_label.setMinimumWidth(36)
+        weight_row.addWidget(lyrics_label)
+        weight_row.addWidget(self.title_weight, 1)
+        weight_row.addWidget(titles_label)
+        weight_row.addWidget(self.title_weight_label)
+        layout.addLayout(weight_row)
+        self._refresh_title_weight_label()
+
         splitter = QSplitter()
         self.results = SongList()
         self.results.setUniformItemSizes(True)
@@ -536,9 +563,20 @@ class MainWindow(QMainWindow):
         self.search_timer.setSingleShot(True)
         self.search_timer.setInterval(120)
         self.search_timer.timeout.connect(self.run_search)
+        self._keep_search_selection = False
 
     def _schedule_search(self) -> None:
+        self._keep_search_selection = False
         self.search_timer.start()
+
+    def _title_weight_changed(self, value: int) -> None:
+        save_title_weight(value)
+        self._refresh_title_weight_label()
+        self._keep_search_selection = True
+        self.search_timer.start()
+
+    def _refresh_title_weight_label(self) -> None:
+        self.title_weight_label.setText(str(self.title_weight.value()))
 
     def choose_library(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Choose the ProPresenter Libraries folder", str(self.library_root))
@@ -607,7 +645,10 @@ class MainWindow(QMainWindow):
 
     def run_search(self) -> None:
         query = self.search.text()
-        self.visible_songs = self.index.search(query)
+        selected = self.selected_song() if self._keep_search_selection else None
+        selected_path = str(selected.path) if selected is not None else ""
+        self._keep_search_selection = False
+        self.visible_songs = self.index.search(query, self.title_weight.value())
         self.results.setUpdatesEnabled(False)
         self.results.clear()
         for song in self.visible_songs:
@@ -621,7 +662,13 @@ class MainWindow(QMainWindow):
         noun = "song" if count == 1 else "songs"
         self.status.showMessage(f"{count} {noun} shown.")
         if self.visible_songs:
-            self.results.setCurrentRow(0)
+            row = 0
+            if selected_path:
+                for index, song in enumerate(self.visible_songs):
+                    if str(song.path) == selected_path:
+                        row = index
+                        break
+            self.results.setCurrentRow(row)
         else:
             self.viewer.setHtml("<p>No songs match this search.</p>")
 
